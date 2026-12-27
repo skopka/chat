@@ -4,7 +4,7 @@ This guide is for human contributors. Coding agents must also follow the reposit
 
 ## Prerequisites
 
-- .NET SDK selected by [`global.json`](../global.json) (`10.0.101` with latest-patch roll-forward).
+- .NET SDK selected by [`global.json`](../global.json) (`10.0.116` with stable feature-band roll-forward within .NET 10).
 - PowerShell examples below also work with equivalent environment-variable syntax in another shell.
 - Docker or a separately provisioned **disposable** PostgreSQL database for persistence gates.
 - Optional host-maintained FFmpeg executable and a private working directory when testing `Skopka.Chat.Media.FFmpeg` against real media.
