@@ -1,3 +1,6 @@
+@{
+    _rendered = CurrentState;
+}
 <article class="@MessageClass" data-content-id="@Message.ContentId" aria-label="@ResolvedSenderLabel">
     <header class="skopka-chat-message__header">
         <span class="skopka-chat-message__sender">@ResolvedSenderLabel</span>
@@ -15,12 +18,17 @@
         <div class="skopka-chat-message__forwarded">@Strings.Forwarded</div>
     }
 
-    @if (Message.ReplyToContentId is { } replyId)
+    @if (Message.ReplyToContentId is not null)
     {
-        var reply = ViewModel.Messages.FirstOrDefault(item => item.ContentId == replyId);
+        var reply = _rendered.Reply;
         <div class="skopka-chat-message__reply">
             <span class="skopka-chat-message__reply-label">@Strings.ReplyTo</span>
-            <span class="skopka-chat-message__reply-text">@(reply?.Text ?? Strings.ReplyUnavailable)</span>
+            <span class="skopka-chat-message__reply-text">@(reply switch
+            {
+                ProjectedChatMessage text => text.Text,
+                ProjectedChatAttachment file => file.FileName,
+                _ => Strings.ReplyUnavailable,
+            })</span>
         </div>
     }
 
@@ -34,9 +42,9 @@
                 var isActive = reaction.SenderUserIds.Contains(ViewModel.CurrentUserId);
                 <button type="button"
                         class="@(isActive ? "skopka-chat-message__reaction skopka-chat-message__reaction--active" : "skopka-chat-message__reaction")"
-                        aria-pressed="@isActive"
-                        disabled="@_commandPending"
-                        @onclick="() => ToggleReactionAsync(reaction.Reaction)">
+                        aria-pressed="@(isActive ? "true" : "false")"
+                        disabled="@_actions.Pending"
+                        @onclick="() => _actions.ToggleAsync(reaction.Reaction)">
                     <span>@reaction.Reaction</span>
                     <span class="skopka-chat-message__reaction-count">@reaction.Count</span>
                 </button>
@@ -53,25 +61,35 @@
                     <button type="button"
                             class="skopka-chat-message__action"
                             aria-label="@($"{Strings.Reactions}: {reaction}")"
-                            disabled="@_commandPending"
-                            @onclick="() => ToggleReactionAsync(reaction)">@reaction</button>
+                            disabled="@_actions.Pending"
+                            @onclick="_actions.Handler(ReactionChoices, reaction)">@reaction</button>
                 }
             </div>
-            <button type="button" class="skopka-chat-message__action" disabled="@_commandPending" @onclick="BeginReply">@Strings.Reply</button>
+            <button type="button" class="skopka-chat-message__action" disabled="@_actions.Pending" @onclick="BeginReply">@Strings.Reply</button>
             @if (IsOwnMessage)
             {
-                <button type="button" class="skopka-chat-message__action" disabled="@_commandPending" @onclick="BeginEdit">@Strings.Edit</button>
+                <button type="button" class="skopka-chat-message__action" disabled="@_actions.Pending" @onclick="BeginEdit">@Strings.Edit</button>
             }
             @if (ForwardRequested.HasDelegate)
             {
-                <button type="button" class="skopka-chat-message__action" disabled="@_commandPending" @onclick="ForwardAsync">@Strings.Forward</button>
+                <button type="button" class="skopka-chat-message__action" disabled="@_actions.Pending" @onclick="ForwardAsync">@Strings.Forward</button>
             }
         </footer>
     }
 </article>
 
 @code {
-    private bool _commandPending;
+    private readonly RowReactions _actions = new();
+    private RowRenderState _rendered;
+
+    private RowRenderState CurrentState => new(
+        ViewModel, Message,
+        Message.ReplyToContentId is { } id ? ReplyIndex.Find(ViewModel, id) : null,
+        Strings, ShowActions, ForwardRequested.HasDelegate, _actions.Pending, CultureInfo.CurrentCulture,
+        SenderLabel is null && TimeFormatter is null && ReferenceEquals(ReactionChoices, SkopkaChatDefaults.Reactions));
+
+    /// <inheritdoc />
+    protected override bool ShouldRender() => !_rendered.Reusable || _rendered != CurrentState;
 
     /// <summary>Owning presentation model.</summary>
     [Parameter, EditorRequired]
@@ -126,6 +144,7 @@
         ArgumentNullException.ThrowIfNull(Message);
         ArgumentNullException.ThrowIfNull(Strings);
         ArgumentNullException.ThrowIfNull(ReactionChoices);
+        _actions.Bind(ViewModel, Message.ContentId, CommandFailed);
     }
 
     private void BeginReply() => ViewModel.BeginReply(Message.ContentId);
@@ -133,20 +152,4 @@
     private void BeginEdit() => ViewModel.BeginEdit(Message.ContentId);
 
     private Task ForwardAsync() => ForwardRequested.InvokeAsync(Message);
-
-    private async Task ToggleReactionAsync(string reaction)
-    {
-        _commandPending = true;
-        try
-        {
-            if (!await ViewModel.ToggleReactionAsync(Message.ContentId, reaction))
-            {
-                await CommandFailed.InvokeAsync(SkopkaChatCommand.ToggleReaction);
-            }
-        }
-        finally
-        {
-            _commandPending = false;
-        }
-    }
 }

@@ -1,5 +1,10 @@
 # Threat model
 
+In 0.22.0 the default Blazor timeline renders a subset of large histories.
+This reduces rendering work only. Events and projected plaintext can remain in managed memory after
+rows leave the DOM. The window callback accepts a bounded position within the already loaded list.
+It cannot retrieve history or grant access. Hosts remain responsible for retention and device protection.
+
 ## Server-trusted mode: the server reads messages (0.20.0)
 
 `Skopka.Chat.ServerTrusted*` is a separate package family **without end-to-end encryption**. Everything in the E2EE
@@ -152,7 +157,7 @@ Typed content is decoded only after protocol-v1 signature verification and AEAD 
 
 Edits are folded only for the original authenticated sender user and the matching text/caption field. Another authenticated device for that same user is accepted; other-user edits are ignored. Edit events may arrive before their target and the greatest authenticated sender timestamp/content ID wins. Sender time is not trusted wall-clock evidence, and the server cannot enforce the author rule because the target is encrypted.
 
-The projection, its snapshots, original values, applied edit values and any host persistence contain plaintext. The library does not encrypt local history, synchronize it between the user's devices, enforce retention or redact host UI/notifications. Applications must feed the projection only content returned by `ReceiveContentAsync`, `ChatSyncCoordinator` or equivalently verified protected local records.
+The projection, its snapshots, original values, applied edit values and any host persistence contain plaintext. Immutable timeline snapshots share unchanged rows and subtrees. Keeping old snapshots alive also keeps their previous versions of edited rows accessible. The library does not encrypt local history, synchronize it between the user's devices, enforce retention or redact host UI/notifications. Applications must feed the projection only content returned by `ReceiveContentAsync`, `ChatSyncCoordinator` or equivalently verified protected local records.
 
 ## Durable client history boundary
 

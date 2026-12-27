@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.Security.Cryptography;
 using Skopka.Chat.Attachments;
@@ -241,7 +242,10 @@ public sealed class ChatConversationProjection
     private readonly HashSet<ChatContentId> _restoredIds = [];
     private readonly Dictionary<ChatContentId, ReceivedChatContent> _items = [];
     private readonly Dictionary<ReactionKey, ReceivedChatContent> _reactionStates = [];
+    private ILookup<ChatContentId, ReceivedChatContent>? _activeReactions;
     private readonly Dictionary<EditKey, ReceivedChatContent> _editStates = [];
+    private ImmutableList<IProjectedChatItem>? _timeline;
+    private ReceivedChatContent? _pendingRow;
 
     /// <summary>Creates an empty projection for exactly one conversation.</summary>
     public ChatConversationProjection(ConversationId conversationId)
@@ -310,6 +314,23 @@ public sealed class ChatConversationProjection
             if (restored) { _restoredIds.Add(contentId); }
             _events.Add(contentId, delivery);
             ApplyCore(delivery);
+            // A single verified event affects at most one row. An edit or reaction can
+            // arrive before its target, in which case there is no visible row to refresh.
+            if (_timeline is not null && _pendingRow is null && !restored)
+            {
+                _pendingRow = delivery.Content switch
+                {
+                    ChatEditContent edit => _items.GetValueOrDefault(edit.TargetContentId),
+                    ChatReactionContent reaction => _items.GetValueOrDefault(reaction.TargetContentId),
+                    _ => delivery,
+                };
+            }
+            else
+            {
+                // Batches and archive trust changes require a complete projection.
+                InvalidateTimeline();
+            }
+
             return ChatProjectionApplyResult.Applied;
         }
     }
@@ -334,13 +355,36 @@ public sealed class ChatConversationProjection
     {
         lock (_gate)
         {
-            var items = _items.Values
+            if (_timeline is not null && _pendingRow is { } changed)
+            {
+                var row = CreateProjectedItem(changed);
+                // Share unchanged subtrees with older immutable snapshots. A single
+                // send or reaction must not allocate an array the size of the history.
+                var index = _timeline.BinarySearch(row, TimelineOrder);
+                _timeline = index >= 0 ? _timeline.SetItem(index, row) : _timeline.Insert(~index, row);
+                _pendingRow = null;
+            }
+
+            _timeline ??= _items.Values
                 .OrderBy(static item => item.SentAt)
                 .ThenBy(static item => item.Content.ContentId.Value)
                 .Select(CreateProjectedItem)
-                .ToArray();
-            return Array.AsReadOnly(items);
+                .ToImmutableList();
+            return _timeline;
         }
+    }
+
+    private static readonly IComparer<IProjectedChatItem> TimelineOrder =
+        Comparer<IProjectedChatItem>.Create(static (left, right) =>
+        {
+            var time = left.SentAt.CompareTo(right.SentAt);
+            return time != 0 ? time : left.ContentId.Value.CompareTo(right.ContentId.Value);
+        });
+
+    private void InvalidateTimeline()
+    {
+        _timeline = null;
+        _pendingRow = null;
     }
 
     /// <summary>Returns logical IDs excluded after conflicting authenticated reuse.</summary>
@@ -382,16 +426,30 @@ public sealed class ChatConversationProjection
     private ReceivedChatContent? FindEdit(ReceivedChatContent target, ChatEditField field) =>
         _editStates.GetValueOrDefault(new EditKey(target.Content.ContentId, target.SenderUserId, field));
 
-    private ProjectedChatReaction[] CreateReactions(ChatContentId targetContentId) =>
-        _reactionStates.Values
-            .Where(item => ((ChatReactionContent)item.Content).TargetContentId == targetContentId)
-            .Where(item => ((ChatReactionContent)item.Content).Operation == ChatReactionOperation.Add)
-            .GroupBy(item => ((ChatReactionContent)item.Content).Reaction, StringComparer.Ordinal)
+    private ProjectedChatReaction[] CreateReactions(ChatContentId targetContentId)
+    {
+        if (_reactionStates.Count == 0)
+        {
+            return [];
+        }
+
+        // Index only the winning adds once per change, instead of scanning all reactions for each row.
+        _activeReactions ??= _reactionStates.Values
+            .Where(static item => ((ChatReactionContent)item.Content).Operation == ChatReactionOperation.Add)
+            .ToLookup(static item => ((ChatReactionContent)item.Content).TargetContentId);
+        if (!_activeReactions.Contains(targetContentId))
+        {
+            return [];
+        }
+
+        return _activeReactions[targetContentId]
+            .GroupBy(static item => ((ChatReactionContent)item.Content).Reaction, StringComparer.Ordinal)
             .OrderBy(static group => group.Key, StringComparer.Ordinal)
             .Select(group => new ProjectedChatReaction(
                 group.Key,
                 group.Select(static item => item.SenderUserId).OrderBy(static item => item.Value)))
             .ToArray();
+    }
 
     private void ApplyCore(ReceivedChatContent delivery)
     {
@@ -406,6 +464,7 @@ public sealed class ChatConversationProjection
                 if (!_reactionStates.TryGetValue(key, out var existing) || CompareEventOrder(existing, delivery) < 0)
                 {
                     _reactionStates[key] = delivery;
+                    _activeReactions = null;
                 }
 
                 break;
@@ -425,8 +484,10 @@ public sealed class ChatConversationProjection
 
     private void Rebuild()
     {
+        InvalidateTimeline();
         _items.Clear();
         _reactionStates.Clear();
+        _activeReactions = null;
         _editStates.Clear();
         foreach (var delivery in _events.Values)
         {

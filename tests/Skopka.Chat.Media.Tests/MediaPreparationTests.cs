@@ -28,6 +28,19 @@ public sealed class MediaPreparationTests
     }
 
     [Fact]
+    public async Task Drain_wait_is_cancellable_even_when_an_inherited_pipe_remains_open()
+    {
+        var inheritedPipe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancellation = new CancellationTokenSource();
+        var draining = FfmpegProcessRunner.AwaitDrainsAsync(Task.CompletedTask, inheritedPipe.Task, cancellation.Token);
+        Assert.False(draining.IsCompleted);
+        await cancellation.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            draining.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        inheritedPipe.SetResult();
+    }
+
+    [Fact]
     public void Ffmpeg_working_directory_must_be_existing_and_absolute()
     {
         var runner = new FakeRunner((_, _) => ValueTask.FromResult(0));
@@ -140,6 +153,34 @@ public sealed class MediaPreparationTests
         Assert.Equal("photo.png", prepared.FileName);
         Assert.Equal("image/png", prepared.MediaType);
         Assert.Equal(original, await ReadAllAsync(prepared.Content));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Throwing_completion_progress_cleans_plaintext_working_directory(int outcome)
+    {
+        await using var fixture = new WorkingDirectoryFixture();
+        var runner = new FakeRunner(async (invocation, cancellationToken) =>
+        {
+            if (outcome == 2)
+            {
+                return 1;
+            }
+
+            await File.WriteAllBytesAsync(invocation.Arguments[^1], new byte[outcome == 0 ? 8 : 256], cancellationToken);
+            return 0;
+        });
+        var service = fixture.CreateService(runner);
+        await using var source = new MemoryStream(new byte[128], writable: false);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await service.PrepareAsync(
+                new MediaPreparationRequest(source, source.Length, "photo.png", "image/png"),
+                new ThrowingCompletionProgress()));
+
+        Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.Path));
     }
 
     [Fact]
@@ -294,5 +335,16 @@ public sealed class MediaPreparationTests
         internal List<T> Items { get; } = [];
 
         public void Report(T value) => Items.Add(value);
+    }
+
+    private sealed class ThrowingCompletionProgress : IProgress<MediaPreparationProgress>
+    {
+        public void Report(MediaPreparationProgress value)
+        {
+            if (value.Stage == MediaPreparationStage.Completed)
+            {
+                throw new InvalidOperationException("Synthetic progress failure.");
+            }
+        }
     }
 }

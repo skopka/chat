@@ -1,0 +1,13 @@
+@page "/"
+@using Microsoft.AspNetCore.Components.Web
+@using Skopka.Chat.ServerTrusted.Blazor
+@inject Fixture Chat
+<!doctype html>
+<html lang="en">
+<head><base href="/" /><title>Timeline fixture</title><link rel="stylesheet" href="LoadServer.styles.css" /></head>
+<body>
+    <ServerTrustedChat UserId="Chat.User" ConversationId="Chat.Conversation" PageSize="100"
+                       @rendermode="new InteractiveServerRenderMode(prerender: false)" />
+    <script src="_framework/blazor.web.js"></script>
+</body>
+</html>

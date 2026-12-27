@@ -1,12 +1,21 @@
 @implements IDisposable
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
 
-<section @attributes="AdditionalAttributes" class="@RootClass" style="@Style" aria-busy="@ViewModel.IsSendingDraft">
+<section @key="ViewModel" @attributes="AdditionalAttributes" class="@RootClass" style="@Style" aria-busy="@(ViewModel.IsSendingDraft ? "true" : "false")">
     @if (ViewModel.ContainsBackupHistory)
     {
         <p class="skopka-chat__backup-warning" role="note">@Strings.BackupTrustWarning</p>
     }
-    <div class="skopka-chat__timeline" role="log" aria-label="@Strings.Timeline" aria-live="polite">
-        @if (ViewModel.Timeline.Count == 0)
+    <div class="skopka-chat__timeline" role="log" aria-label="@Strings.Timeline" aria-live="polite" tabindex="0">
+        @{
+            var rows = ViewModel.Timeline;
+            _window.Update(ViewModel, rows, static item => item.ContentId.Value,
+                RendererInfo.IsInteractive && MessageTemplate is null && AttachmentTemplate is null);
+            _rowKeys?.Update(rows, _window);
+        }
+        <skopka-chat-feed @ref="_window.Feed" data-count="@rows.Count" data-start="@_window.Start" data-end="@_window.End">
+        @if (rows.Count == 0)
         {
             if (EmptyTemplate is null)
             {
@@ -19,13 +28,14 @@
         }
         else
         {
-            @foreach (var item in ViewModel.Timeline)
+            @for (var index = _window.Start; index < _window.End; index++)
             {
+                var item = rows[index];
                 if (item is ProjectedChatMessage message)
                 {
                     if (MessageTemplate is null)
                     {
-                        <SkopkaChatMessage @key="message.ContentId"
+                        <SkopkaChatMessage @key="@(_rowKeys?.Get(message.ContentId) ?? message.ContentId)"
                                            ViewModel="ViewModel"
                                            Message="message"
                                            Strings="Strings"
@@ -45,7 +55,7 @@
                 {
                     if (AttachmentTemplate is null)
                     {
-                        <SkopkaChatAttachment @key="attachment.ContentId"
+                        <SkopkaChatAttachment @key="@(_rowKeys?.Get(attachment.ContentId) ?? attachment.ContentId)"
                                               ViewModel="ViewModel"
                                               Attachment="attachment"
                                               Strings="Strings"
@@ -63,6 +73,7 @@
                 }
             }
         }
+        </skopka-chat-feed>
     </div>
 
     @if (ComposerTemplate is null)
@@ -80,9 +91,20 @@
 </section>
 
 @code {
+    private const string TimelinePath = "./_content/Skopka.Chat.UI.Blazor/chatTimeline.js";
+    private readonly Skopka.Chat.Presentation.TimelineWindow _window = new();
+    private TimelineRowKeys? _rowKeys;
     private ChatViewModel? _subscribedViewModel;
+    private IReadOnlyList<IProjectedChatItem>? _renderedTimeline;
+    private bool _renderedSending;
+    private bool _renderedBackupHistory;
+    private bool _refreshPending;
 
     /// <summary>Framework-independent state and commands rendered by this component.</summary>
+    /// <remarks>Above 192 loaded items the interactive default mounts 32 rows in WebAssembly
+    /// and 64 over a server circuit. WebAssembly may reuse a card for a different message.
+    /// Keyboard navigation moves the window with the focused action. Use the model for
+    /// operations over the entire loaded timeline, including search.</remarks>
     [Parameter, EditorRequired]
     public ChatViewModel ViewModel { get; set; } = null!;
 
@@ -178,19 +200,70 @@
         if (!ReferenceEquals(_subscribedViewModel, ViewModel))
         {
             Unsubscribe();
+            _rowKeys = OperatingSystem.IsBrowser() ? new() : null;
             _subscribedViewModel = ViewModel;
             _subscribedViewModel.StateChanged += HandleStateChanged;
+        }
+
+        RememberState();
+    }
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_window.Active)
+        {
+            await _window.ConnectAsync(JS, TimelinePath, StateHasChanged);
+        }
+        else if (firstRender)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("import", TimelinePath);
+            }
+            catch (JSException)
+            {
+                // Native scrolling remains available when the optional static asset is unavailable.
+            }
         }
     }
 
     /// <inheritdoc />
     public void Dispose()
     {
+        _window.Dispose();
         Unsubscribe();
         GC.SuppressFinalize(this);
     }
 
-    private void HandleStateChanged(object? sender, EventArgs args) => _ = InvokeAsync(StateHasChanged);
+    private void HandleStateChanged(object? sender, EventArgs args) => _ = InvokeAsync(async () =>
+    {
+        // A replay or a synchronous local echo can raise many notifications in one dispatcher turn.
+        if (_refreshPending) return;
+        if (RendererInfo.IsInteractive)
+        {
+            _refreshPending = true;
+            await Task.Yield();
+            _refreshPending = false;
+        }
+
+        if (_subscribedViewModel is null) return;
+        if (ComposerTemplate is not null || MessageTemplate is not null || AttachmentTemplate is not null || EmptyTemplate is not null ||
+            !ReferenceEquals(_renderedTimeline, ViewModel.Timeline) ||
+            _renderedSending != ViewModel.IsSendingDraft ||
+            _renderedBackupHistory != ViewModel.ContainsBackupHistory)
+        {
+            RememberState();
+            StateHasChanged();
+        }
+    });
+
+    private void RememberState()
+    {
+        _renderedTimeline = ViewModel.Timeline;
+        _renderedSending = ViewModel.IsSendingDraft;
+        _renderedBackupHistory = ViewModel.ContainsBackupHistory;
+    }
 
     private void Unsubscribe()
     {

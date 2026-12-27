@@ -167,7 +167,11 @@ public sealed class MauiChatPresentation : INotifyPropertyChanged, IDisposable
     private IReadOnlyList<string> _reactionChoices = ["👍", "❤️", "😂"];
     private bool _isLoading;
     private bool _externalError;
+    private string? _draftAtRejection;
     private bool _disposed;
+    private IReadOnlyList<IProjectedChatItem>? _renderedSnapshot;
+    private bool _timelinePresentationDirty = true;
+    private int _refreshQueued;
 
     /// <summary>Creates an adapter that applies every state update through the supplied UI dispatcher.</summary>
     public MauiChatPresentation(IDispatcher dispatcher)
@@ -194,7 +198,7 @@ public sealed class MauiChatPresentation : INotifyPropertyChanged, IDisposable
     /// <summary>Whether a draft is being sent.</summary>
     public bool IsSending => _viewModel?.IsSendingDraft == true;
     /// <summary>Whether only a generic command failure should be displayed.</summary>
-    public bool HasError => _externalError || _viewModel?.HasCommandError == true;
+    public bool HasError => _draftAtRejection is not null || _externalError || _viewModel?.HasCommandError == true;
     /// <summary>Whether edit or reply context is active.</summary>
     public bool IsEditingOrReplying => _viewModel?.IsEditing == true || _viewModel?.ReplyTargetItem is not null;
     /// <summary>Gets or replaces the bounded composer draft.</summary>
@@ -203,9 +207,26 @@ public sealed class MauiChatPresentation : INotifyPropertyChanged, IDisposable
         get => _viewModel?.DraftText ?? string.Empty;
         set
         {
-            if (_viewModel is not null && !string.Equals(_viewModel.DraftText, value, StringComparison.Ordinal))
+            if (_viewModel is null)
             {
-                _viewModel.SetDraftText(value);
+                return;
+            }
+
+            var wasRejected = _draftAtRejection is not null;
+            _draftAtRejection = null;
+            try
+            {
+                _viewModel.SetDraftText(value ?? string.Empty);
+            }
+            catch (ArgumentException)
+            {
+                // Keep invalid editor input out of the model and never submit the preceding valid draft.
+                _draftAtRejection = _viewModel.DraftText;
+            }
+
+            if (wasRejected != (_draftAtRejection is not null))
+            {
+                OnPropertyChanged(nameof(HasError));
             }
         }
     }
@@ -251,6 +272,9 @@ public sealed class MauiChatPresentation : INotifyPropertyChanged, IDisposable
         }
 
         _items.Clear();
+        _draftAtRejection = null;
+        _renderedSnapshot = null;
+        _timelinePresentationDirty = true;
         _externalError = false;
         QueueRefresh();
     }
@@ -259,6 +283,7 @@ public sealed class MauiChatPresentation : INotifyPropertyChanged, IDisposable
     public void SetStrings(MauiChatStrings strings)
     {
         _strings = strings ?? throw new ArgumentNullException(nameof(strings));
+        _timelinePresentationDirty = true;
         QueueRefresh();
     }
 
@@ -272,6 +297,7 @@ public sealed class MauiChatPresentation : INotifyPropertyChanged, IDisposable
         }
 
         _reactionChoices = choices.ToArray();
+        _timelinePresentationDirty = true;
         QueueRefresh();
     }
 
@@ -301,28 +327,65 @@ public sealed class MauiChatPresentation : INotifyPropertyChanged, IDisposable
 
     private void QueueRefresh()
     {
-        if (_disposed)
+        if (_disposed || Interlocked.Exchange(ref _refreshQueued, 1) != 0)
         {
             return;
         }
 
-        _dispatcher.Dispatch(ApplySnapshot);
+        if (!_dispatcher.Dispatch(ApplySnapshot))
+        {
+            Volatile.Write(ref _refreshQueued, 0);
+        }
     }
 
     private void ApplySnapshot()
     {
+        // A notification arriving while we read the snapshot must schedule another pass.
+        Volatile.Write(ref _refreshQueued, 0);
         if (_disposed)
         {
             return;
         }
 
         var snapshot = _viewModel?.Timeline ?? [];
+        if (_draftAtRejection != _viewModel?.DraftText)
+        {
+            _draftAtRejection = null;
+        }
+        if (!_timelinePresentationDirty && ReferenceEquals(snapshot, _renderedSnapshot))
+        {
+            _externalError = false;
+            OnPropertyChanged(string.Empty);
+            return;
+        }
+
+        var refreshLabels = _timelinePresentationDirty;
+        _renderedSnapshot = snapshot;
+        _timelinePresentationDirty = false;
         var previousFirst = _items.Count > 0 ? _items[0].ContentId : (ChatContentId?)null;
         var previousLast = _items.Count > 0 ? _items[^1].ContentId : (ChatContentId?)null;
+        Dictionary<ChatContentId, IProjectedChatItem>? byId = null;
+        HashSet<ChatContentId>? remaining = null;
         for (var targetIndex = 0; targetIndex < snapshot.Count; targetIndex++)
         {
             var target = snapshot[targetIndex];
-            var existingIndex = IndexOf(target.ContentId);
+            var existingIndex = -1;
+            if (targetIndex < _items.Count)
+            {
+                if (_items[targetIndex].ContentId == target.ContentId)
+                {
+                    existingIndex = targetIndex;
+                }
+                else
+                {
+                    // A prepended page should not scan the old history once per new row.
+                    remaining ??= _items.Skip(targetIndex).Select(static item => item.ContentId).ToHashSet();
+                    if (remaining.Contains(target.ContentId))
+                    {
+                        existingIndex = IndexOf(target.ContentId, targetIndex + 1);
+                    }
+                }
+            }
             MauiChatTimelineItem wrapper;
             if (existingIndex < 0)
             {
@@ -338,7 +401,7 @@ public sealed class MauiChatPresentation : INotifyPropertyChanged, IDisposable
                 }
             }
 
-            UpdateWrapper(wrapper, target, snapshot);
+            UpdateWrapper(wrapper, target, refreshLabels || existingIndex < 0, snapshot, ref byId);
         }
 
         while (_items.Count > snapshot.Count)
@@ -369,7 +432,9 @@ public sealed class MauiChatPresentation : INotifyPropertyChanged, IDisposable
     private void UpdateWrapper(
         MauiChatTimelineItem wrapper,
         IProjectedChatItem item,
-        IReadOnlyList<IProjectedChatItem> snapshot)
+        bool force,
+        IReadOnlyList<IProjectedChatItem> snapshot,
+        ref Dictionary<ChatContentId, IProjectedChatItem>? byId)
     {
         var replyTo = item switch
         {
@@ -378,7 +443,7 @@ public sealed class MauiChatPresentation : INotifyPropertyChanged, IDisposable
             _ => null,
         };
         var target = replyTo.HasValue
-            ? snapshot.FirstOrDefault(candidate => candidate.ContentId == replyTo.Value)
+            ? (byId ??= snapshot.ToDictionary(static row => row.ContentId)).GetValueOrDefault(replyTo.Value)
             : null;
         var preview = target switch
         {
@@ -387,6 +452,12 @@ public sealed class MauiChatPresentation : INotifyPropertyChanged, IDisposable
             _ when replyTo.HasValue => _strings.ReplyUnavailable,
             _ => null,
         };
+        // A reply can gain or lose its target even when the replying item itself is unchanged.
+        if (!force && ReferenceEquals(wrapper.Item, item) && wrapper.ReplyPreview == preview)
+        {
+            return;
+        }
+
         wrapper.Update(
             item,
             item.SenderUserId == _viewModel?.CurrentUserId ? _strings.You : _strings.Contact,
@@ -395,9 +466,10 @@ public sealed class MauiChatPresentation : INotifyPropertyChanged, IDisposable
             _strings);
     }
 
-    private int IndexOf(ChatContentId contentId)
+    private int IndexOf(ChatContentId contentId, int startIndex)
     {
-        for (var index = 0; index < _items.Count; index++)
+        // The prefix already matches the unique IDs in the snapshot.
+        for (var index = startIndex; index < _items.Count; index++)
         {
             if (_items[index].ContentId == contentId)
             {
@@ -446,7 +518,7 @@ public sealed class MauiChatPresentation : INotifyPropertyChanged, IDisposable
 
     private async ValueTask SendDraftAsync()
     {
-        if (_viewModel is not null)
+        if (_viewModel is not null && _draftAtRejection is null)
         {
             await _viewModel.TrySendDraftAsync().ConfigureAwait(false);
         }
@@ -466,15 +538,16 @@ public sealed class MauiChatPresentation : INotifyPropertyChanged, IDisposable
 
     private async ValueTask SendAttachmentAsync()
     {
-        if (_viewModel is null || AttachmentSendRequested is null)
+        var model = _viewModel;
+        if (model is null || AttachmentSendRequested is null)
         {
             return;
         }
 
-        var content = await AttachmentSendRequested(CancellationToken.None).ConfigureAwait(false);
-        if (content is not null)
+        var content = await AttachmentSendRequested(CancellationToken.None);
+        if (content is not null && !_disposed && ReferenceEquals(model, _viewModel))
         {
-            await _viewModel.SendAttachmentAsync(content).ConfigureAwait(false);
+            await model.SendAttachmentAsync(content).ConfigureAwait(false);
         }
     }
 

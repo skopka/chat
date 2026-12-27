@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Threading.Channels;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Forms;
@@ -10,9 +11,11 @@ namespace Skopka.Chat.ServerTrusted.Blazor;
 /// <summary>
 /// Server-trusted conversation for Blazor Server (<c>InteractiveServer</c> or legacy <c>ServerPrerendered</c>). The
 /// server reads these messages; this component never shows end-to-end encryption wording. Prerender renders the first
-/// page read-only and persists it; interactive rendering subscribes to content-free live signals, re-reads through the
+/// page read-only and persists small snapshots. Interactive rendering subscribes to content-free live signals, re-reads through the
 /// engine and marks messages read only while the document is visible.
 /// </summary>
+/// <remarks>The default interactive view limits mounted rows for large histories. This does not evict
+/// loaded messages from the circuit or change history paging, authorization or read markers.</remarks>
 public sealed partial class ServerTrustedChat : ComponentBase, IAsyncDisposable
 {
     [Inject]
@@ -26,7 +29,11 @@ public sealed partial class ServerTrustedChat : ComponentBase, IAsyncDisposable
 
 
     private const string ModulePath = "./_content/Skopka.Chat.ServerTrusted.Blazor/serverTrustedChat.js";
+    private const string TimelinePath = "./_content/Skopka.Chat.ServerTrusted.Blazor/chatTimeline.js";
+    private readonly Skopka.Chat.Presentation.TimelineWindow _window = new();
     private const int SnippetLength = 140;
+    // Leave room for protection, Base64 wrapping, descriptors and other islands in the circuit startup frame.
+    private const int MaxSnapshotBytes = 8 * 1024;
 
     private ServerTrustedChatViewModel? _model;
     private CancellationTokenSource? _modelLifetime;
@@ -45,6 +52,8 @@ public sealed partial class ServerTrustedChat : ComponentBase, IAsyncDisposable
     private string? _reportReason;
     private string? _reportComment;
     private int _fileInputGeneration;
+    private bool _settingDraft;
+    private bool _skipInputRender;
     private bool _draftParametersSeen;
     private string? _seenDraftReferenceType;
     private string? _seenDraftReferenceId;
@@ -308,6 +317,11 @@ public sealed partial class ServerTrustedChat : ComponentBase, IAsyncDisposable
     /// <inheritdoc />
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (!_disposed && _model?.IsLoaded == true && _window.Active)
+        {
+            await _window.ConnectAsync(JS, TimelinePath, StateHasChanged);
+        }
+
         if (!firstRender || !IsInteractive || _disposed || _model is null || _modelLifetime is null)
         {
             return;
@@ -342,6 +356,7 @@ public sealed partial class ServerTrustedChat : ComponentBase, IAsyncDisposable
 
         _disposed = true;
         StopModel();
+        _window.Dispose();
         _persisting?.Dispose();
         _persisting = null;
         try
@@ -376,6 +391,7 @@ public sealed partial class ServerTrustedChat : ComponentBase, IAsyncDisposable
 
     private void StopModel()
     {
+        _window.Reset();
         if (_model is not null)
         {
             _model.Changed -= OnModelChanged;
@@ -517,7 +533,9 @@ public sealed partial class ServerTrustedChat : ComponentBase, IAsyncDisposable
 
     private Task PersistAsync()
     {
-        if (_state is not null && _model?.CreateSnapshot() is { } snapshot)
+        if (_state is not null && _model?.CreateSnapshot() is { } snapshot &&
+            snapshot.Messages.Sum(static message => message.Text?.Length ?? 0) <= MaxSnapshotBytes &&
+            JsonSerializer.SerializeToUtf8Bytes(snapshot, JsonSerializerOptions.Web).Length <= MaxSnapshotBytes)
         {
             _state.PersistAsJson(PersistenceKey, snapshot);
         }
@@ -554,7 +572,44 @@ public sealed partial class ServerTrustedChat : ComponentBase, IAsyncDisposable
         }
     }
 
-    private void OnDraftInput(ChangeEventArgs args) => _model?.SetDraft(args.Value?.ToString());
+    private void OnDraftInput(string? value)
+    {
+        if (_model is not { } model)
+        {
+            return;
+        }
+
+        var couldSend = model.CanSend;
+        _settingDraft = true;
+        try
+        {
+            model.SetDraft(value);
+        }
+        finally
+        {
+            _settingDraft = false;
+        }
+
+        // @bind already updated the field in the render tree. Only the button may need a
+        // refresh in the default view. Host templates may depend on the complete draft.
+        _skipInputRender = couldSend == model.CanSend && model.Draft == value &&
+            MessageTemplate is null && MessageBodyTemplate is null && AttachmentTemplate is null &&
+            ReferenceTemplate is null && EmptyTemplate is null;
+    }
+
+    /// <inheritdoc />
+    protected override bool ShouldRender()
+    {
+        if (_settingDraft)
+        {
+            // Synchronous Changed notification. ComponentBase also renders after the input handler.
+            return false;
+        }
+
+        var render = !_skipInputRender;
+        _skipInputRender = false;
+        return render;
+    }
 
     private async Task SendAsync()
     {
@@ -574,8 +629,8 @@ public sealed partial class ServerTrustedChat : ComponentBase, IAsyncDisposable
 
     private async Task OnFileSelectedAsync(InputFileChangeEventArgs args)
     {
-        _fileInputGeneration++;
         await UploadFileAsync(args.File);
+        _fileInputGeneration++;
     }
 
     private async Task<bool> UploadFileAsync(IBrowserFile file)
@@ -701,7 +756,7 @@ public sealed partial class ServerTrustedChat : ComponentBase, IAsyncDisposable
     }
 
     private static bool CanEdit(ServerTrustedChatViewModel model, TrustedMessage message) =>
-        model.CanWrite && model.IsOwn(message) && !message.IsTombstone && message.Text is not null;
+        model.CanWrite && !model.IsBusy && model.IsOwn(message) && !message.IsTombstone && message.Text is not null;
 
     private static bool CanDelete(ServerTrustedChatViewModel model, TrustedMessage message) =>
         model.CanWrite && model.IsOwn(message) && !message.IsTombstone;

@@ -33,6 +33,26 @@ public sealed class ServerTrustedChatServiceTests
     }
 
     [Fact]
+    public async Task History_pages_respect_exclusive_cursor_visibility_floor_and_extreme_bounds()
+    {
+        var fixture = new Fixture();
+        var chat = await fixture.CreateMentorChatAsync();
+        for (var i = 0; i < 6; i++)
+        {
+            await fixture.SendAsync(Learner, chat.Id, $"synthetic {i}");
+        }
+
+        var query = new TrustedMessageQuery { MinSequence = 3, BeforeSequence = 6, Limit = 2 };
+        var store = fixture.Store;
+        Assert.Equal([4L, 5L], (await store.GetMessagesAsync(chat.Id, query)).Select(item => item.Sequence));
+        Assert.Equal([3L], (await store.GetMessagesAsync(chat.Id, query with { BeforeSequence = 4 })).Select(item => item.Sequence));
+        Assert.Empty(await store.GetMessagesAsync(chat.Id, query with { BeforeSequence = long.MinValue }));
+        Assert.Empty(await store.GetMessagesAsync(chat.Id, query with { MinSequence = long.MaxValue }));
+        Assert.Empty(await store.GetMessagesAsync(chat.Id, query with { Limit = 0 }));
+        Assert.Empty(await store.GetMessagesAsync(TrustedConversationId.New(), query));
+    }
+
+    [Fact]
     public async Task Direct_conversation_requires_exactly_two_writers()
     {
         var fixture = new Fixture();
@@ -435,6 +455,26 @@ public sealed class ServerTrustedChatServiceTests
     }
 
     [Fact]
+    public async Task Short_reads_cross_buffer_sizes_preserve_bytes_and_stop_at_first_excess_byte()
+    {
+        const int limit = 90001;
+        var blobs = new MemoryBlobStore();
+        var fixture = new Fixture(options => options.MaxAttachmentBytes = limit, blobs: blobs);
+        var conversation = await fixture.CreateMentorChatAsync();
+        var content = Enumerable.Range(0, limit).Select(static n => (byte)(n % 251)).ToArray();
+        using var valid = new ShortReads(content);
+        var upload = await fixture.Service.UploadAttachmentAsync(Learner, conversation.Id, "synthetic.png", "image/png", valid);
+        Assert.True(upload.IsSuccess);
+        Assert.Equal(content, Assert.Single(blobs.Blobs).Value.Content);
+
+        using var oversized = new ShortReads(new byte[limit + 1024]);
+        var refused = await fixture.Service.UploadAttachmentAsync(Learner, conversation.Id, "synthetic.png", "image/png", oversized);
+        Assert.Equal(ServerTrustedChatStatus.Invalid, refused.Status);
+        Assert.Equal(limit + 1, oversized.Position);
+        Assert.Single(blobs.Blobs);
+    }
+
+    [Fact]
     public async Task Oversized_upload_and_expired_pending_upload_leave_no_blob()
     {
         var blobs = new MemoryBlobStore();
@@ -615,6 +655,14 @@ public sealed class ServerTrustedChatServiceTests
     {
         public ValueTask<bool> TryAcquireAsync(Guid actorUserId, ServerTrustedChatOperation operation, CancellationToken cancellationToken = default) =>
             ValueTask.FromResult(false);
+    }
+
+    private sealed class ShortReads(byte[] content) : MemoryStream(content, writable: false)
+    {
+        public override bool CanSeek => false;
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            base.ReadAsync(buffer[..Math.Min(buffer.Length, 3071)], cancellationToken);
     }
 
     private sealed class PngOnlyValidator : IServerTrustedAttachmentValidator

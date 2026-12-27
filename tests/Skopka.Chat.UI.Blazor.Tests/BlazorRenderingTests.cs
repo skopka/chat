@@ -197,6 +197,24 @@ public sealed class BlazorRenderingTests
     }
 
     [Fact]
+    public async Task Text_reply_to_loaded_attachment_shows_encoded_filename()
+    {
+        var model = CreateModel();
+        var file = IncomingAttachment("<synthetic>.jpg");
+        model.Apply(file);
+        model.Apply(new ReceivedChatContent(
+            MessageId.New(), ConversationId, CurrentUserId, CurrentDeviceId, file.SentAt.AddMinutes(1),
+            new ChatTextContent(ChatContentId.New(), "reply", file.Content.ContentId)));
+
+        var html = await RenderAsync<SkopkaChat>(new Dictionary<string, object?>
+        {
+            [nameof(SkopkaChat.ViewModel)] = model,
+        });
+
+        Assert.Contains("skopka-chat-message__reply-text\">&lt;synthetic&gt;.jpg</span>", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Composer_exposes_optional_media_picker_with_auto_as_the_default_mode()
     {
         var model = CreateModel();
@@ -222,6 +240,55 @@ public sealed class BlazorRenderingTests
         Assert.Contains("accept=\"image/*,video/*\"", withMedia, StringComparison.Ordinal);
         Assert.Contains("Send as file", withMedia, StringComparison.Ordinal);
         Assert.DoesNotContain("checked", withMedia, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Draft_changes_refresh_default_composer_without_rerendering_timeline()
+    {
+        var model = CreateModel();
+        model.Apply(new ReceivedChatContent(
+            MessageId.New(), ConversationId, PeerUserId, PeerDeviceId,
+            DateTimeOffset.Parse("2026-09-01T10:00:00Z", System.Globalization.CultureInfo.InvariantCulture),
+            new ChatTextContent(ChatContentId.New(), "message")));
+        var formatted = 0;
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IJSRuntime, TestJsRuntime>();
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var root = await renderer.RenderComponentAsync<SkopkaChat>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(SkopkaChat.ViewModel)] = model,
+                [nameof(SkopkaChat.SenderLabel)] = (Func<ProjectedChatMessage, string>)(_ => { formatted++; return "peer"; }),
+            }));
+            var initialCount = formatted;
+            model.SetDraftText("new draft");
+            Assert.Equal(initialCount, formatted);
+            Assert.Contains("new draft", root.ToHtmlString(), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task Rejected_draft_cannot_send_previous_valid_text()
+    {
+        var sender = new CountingSender();
+        var model = new ChatViewModel(ConversationId, CurrentUserId, sender);
+        model.SetDraftText("valid");
+        var composer = new SkopkaChatComposer();
+        typeof(SkopkaChatComposer).GetProperty(nameof(SkopkaChatComposer.ViewModel))!.SetValue(composer, model);
+        var onInput = typeof(SkopkaChatComposer).GetMethod("OnInput", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var send = typeof(SkopkaChatComposer).GetMethod("SendAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        onInput.Invoke(composer, [new ChangeEventArgs { Value = new string('я', ChatContentLimits.MaxTextUtf8Bytes) }]);
+        await (Task)send.Invoke(composer, null)!;
+        Assert.Equal(0, sender.Count);
+        Assert.Equal("valid", model.DraftText);
+
+        onInput.Invoke(composer, [new ChangeEventArgs { Value = "corrected" }]);
+        await (Task)send.Invoke(composer, null)!;
+        Assert.Equal(1, sender.Count);
+        composer.Dispose();
     }
 
     private static ChatViewModel CreateModel() =>
@@ -275,6 +342,16 @@ public sealed class BlazorRenderingTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(ChatContentSendResult.Failed);
+        }
+    }
+
+    private sealed class CountingSender : IChatContentSender
+    {
+        public int Count { get; private set; }
+        public ValueTask<ChatContentSendResult> SendAsync(ConversationId conversationId, ChatContent content, CancellationToken cancellationToken = default)
+        {
+            Count++;
             return ValueTask.FromResult(ChatContentSendResult.Failed);
         }
     }

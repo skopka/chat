@@ -316,6 +316,48 @@ public sealed class ServerTrustedChatRenderingTests
     }
 
     [Fact]
+    public async Task Typing_in_a_sendable_draft_does_not_render_every_message_again()
+    {
+        await using var host = TestHost.Create(interactiveJs: true);
+        var conversation = await host.CreateLearnerTeacherAsync();
+        await host.SendAsync(conversation, TestHost.Learner, "own synthetic message");
+        await using var renderer = new InteractiveTestRenderer(host.Provider, host.Provider.GetRequiredService<ILoggerFactory>());
+        var (chat, id) = await renderer.AttachAsync<ServerTrustedChat>();
+        var formatted = 0;
+        await renderer.SetParametersAsync(id, new()
+        {
+            [nameof(ServerTrustedChat.ConversationId)] = conversation.Value,
+            [nameof(ServerTrustedChat.UserId)] = TestHost.Learner,
+            [nameof(ServerTrustedChat.AuthorName)] = (Func<TrustedMessage, string>)(_ => { formatted++; return "author"; }),
+        });
+
+        await renderer.TypeDraftAsync(id, "a");
+        var initial = formatted;
+        await renderer.TypeDraftAsync(id, "ab");
+        await renderer.TypeDraftAsync(id, "abc");
+        Assert.Equal("abc", chat.Model!.Draft);
+        Assert.Equal(initial, formatted);
+        await renderer.TypeDraftAsync(id, string.Empty);
+        Assert.True(formatted > initial);
+        Assert.Empty(renderer.Exceptions);
+    }
+
+    [Fact]
+    public async Task Large_prerendered_history_is_not_echoed_in_circuit_startup_state()
+    {
+        await using var host = TestHost.Create(services => services.AddTestComponentStatePersistence());
+        var conversation = await host.CreateLearnerTeacherAsync();
+        await host.SendAsync(conversation, TestHost.Teacher, new string('я', 3500));
+        var state = await host.RenderStaticAndPersistAsync<ServerTrustedChat>(new()
+        {
+            [nameof(ServerTrustedChat.ConversationId)] = conversation.Value,
+            [nameof(ServerTrustedChat.UserId)] = TestHost.Learner,
+        });
+
+        Assert.Empty(state);
+    }
+
+    [Fact]
     public async Task Interactive_render_subscribes_marks_visible_messages_read_and_unsubscribes_on_dispose()
     {
         await using var host = TestHost.Create(interactiveJs: true);

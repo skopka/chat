@@ -21,13 +21,20 @@
             </p>
         }
 
-        <div class="skopka-chat__timeline" role="log" aria-label="@S.Timeline" aria-live="polite">
+        <div @key="model" class="skopka-chat__timeline" role="log" aria-label="@S.Timeline" aria-live="polite" tabindex="0">
+            @{
+                var rows = model.Messages;
+                _window.Update(model, rows, static message => message.Id.Value,
+                    IsInteractive && MessageTemplate is null && MessageBodyTemplate is null &&
+                    AttachmentTemplate is null && ReferenceTemplate is null);
+            }
+            <skopka-chat-feed @ref="_window.Feed" data-count="@rows.Count" data-start="@_window.Start" data-end="@_window.End">
             @if (model.HasMoreBefore)
             {
                 <button type="button" class="skopka-chat__load-older" disabled="@(!IsInteractive)" @onclick="LoadOlderAsync">@S.LoadOlder</button>
             }
 
-            @if (model.Messages.Count == 0)
+            @if (rows.Count == 0)
             {
                 if (EmptyTemplate is null)
                 {
@@ -40,8 +47,9 @@
             }
             else
             {
-                @foreach (var message in model.Messages)
+                @for (var index = _window.Start; index < _window.End; index++)
                 {
+                    var message = rows[index];
                     if (MessageTemplate is not null)
                     {
                         @MessageTemplate(CreateMessageContext(model, message))
@@ -197,6 +205,7 @@
                     </article>
                 }
             }
+            </skopka-chat-feed>
         </div>
 
         @if (FailureText(model.Failure) is { } failure)
@@ -278,9 +287,12 @@
                 <div class="skopka-chat-composer__row">
                     @if (AttachmentsEnabled(model))
                     {
-                        <label class="skopka-chat-composer__file">
-                            <span>@S.AttachFile</span>
+                        <label class="skopka-chat-composer__file" title="@S.AttachFile">
+                            <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                                <path d="M20 11 11 20a6 6 0 0 1-8.5-8.5l9-9A4.25 4.25 0 0 1 17.5 8.5L9 17a2.5 2.5 0 0 1-3.5-3.5L13 6" transform="translate(1 1)" />
+                            </svg>
                             <InputFile @key="_fileInputGeneration"
+                                       aria-label="@S.AttachFile"
                                        class="skopka-chat-composer__file-input"
                                        accept="@AttachmentAccept"
                                        disabled="@(!IsInteractive || !model.CanUpload)"
@@ -292,8 +304,10 @@
                               placeholder="@S.ComposerPlaceholder"
                               maxlength="@model.MaxTextLength"
                               disabled="@(!IsInteractive || model.IsBusy)"
-                              value="@model.Draft"
-                              @oninput="OnDraftInput"></textarea>
+                              rows="1"
+                              @bind:get="model.Draft"
+                              @bind:set="OnDraftInput"
+                              @bind:event="oninput"></textarea>
                     <button type="button"
                             class="skopka-chat-composer__send"
                             disabled="@(!IsInteractive || !model.CanSend)"

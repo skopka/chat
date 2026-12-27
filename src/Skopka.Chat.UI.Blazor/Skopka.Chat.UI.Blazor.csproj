@@ -6,7 +6,9 @@
     <PackageId>Skopka.Chat.UI.Blazor</PackageId>
     <Description>Accessible, themeable and replaceable Blazor components for Skopka.Chat.</Description>
   </PropertyGroup>
+  <Import Project="..\Shared\ChatTimeline.targets" />
   <ItemGroup>
+    <InternalsVisibleTo Include="Skopka.Chat.UI.Blazor.Tests" />
     <PackageReference Include="Microsoft.AspNetCore.Components.Web" />
     <ProjectReference Include="..\Skopka.Chat.UI.Core\Skopka.Chat.UI.Core.csproj" />
   </ItemGroup>

@@ -1,6 +1,8 @@
 # Skopka.Chat
 
-**Security update for 0.21.1.** The Blazor and browser packages require the ASP.NET Core Components 10.0.16 servicing release. Protocol, encryption and storage formats are unchanged. Use .NET SDK 10.0.116 or a compatible .NET 10 SDK and runtime 10.0.16 or later in the 10.0 line.
+**Skopka.Chat 0.22.0.** The default Blazor timelines render a window of long histories and preserve the reading position. Client snapshots share unchanged rows across edits and sends. Durable outbox retries can advance past an incomplete batch. The release also improves MAUI draft and attachment handling, server-side paging and FFmpeg cleanup. Protocol, encryption and storage formats are unchanged.
+
+The Blazor and browser packages require the ASP.NET Core Components 10.0.16 servicing release. Use .NET SDK 10.0.116 or a compatible .NET 10 SDK and runtime 10.0.16 or later in the 10.0 line.
 
 Skopka.Chat — переиспользуемый транспорт-независимый движок личного и малого группового чата для .NET 10. Сервер регистрирует публичные данные устройств, хранит и доставляет зашифрованные конверты, но не получает закрытые ключи и не имеет API расшифровки.
 
@@ -10,7 +12,7 @@ Skopka.Chat — переиспользуемый транспорт-незави
 
 ## Documentation
 
-Documentation for Skopka.Chat **0.21.1**
+Documentation for Skopka.Chat **0.22.0**
 
 - [Product overview](https://products.skopka.ru/en/chat/index.html)
 - [Guide (English)](https://products.skopka.ru/guides/en/chat.html) · [Руководство (русский)](https://products.skopka.ru/guides/ru/chat.html)
@@ -252,6 +254,22 @@ if (stored is AttachmentStoreResult.Stored or AttachmentStoreResult.Duplicate)
 Перед шифрованием `Skopka.Chat.Media` может подготовить локальное фото или видео. `Auto` сжимает поддерживаемое media, но сохраняет оригинал, если результат не меньше; `Media` требует преобразование; `File` полностью обходит процессор и сохраняет исходные байты/name/MIME. `Skopka.Chat.Media.FFmpeg` выдаёт bounded JPEG или H.264/AAC MP4, удаляет mapped metadata/chapters и использует только защищённую host-owned временную директорию. FFmpeg binary не загружается библиотекой. Полный setup: [docs/media.md](docs/media.md).
 
 ## Адаптируемый UI
+
+С версии 0.22.0 обе ленты Blazor открываются на последних сообщениях и сохраняют место при чтении истории.
+Для автоматической прокрутки хосту нужно отдавать статические файлы компонентов. В серверном режиме большая страница
+при подключении загружается повторно через движок, чтобы снимок истории не мешал запуску Blazor.
+При потере доступа серверный компонент очищает список вложений черновика и игнорирует запоздалые
+результаты загрузки файлов, даже если доступ уже восстановлен.
+При повторной отправке из очереди более поздняя запись может завершиться раньше предыдущей. Учитывайте результат
+конкретного сообщения, а не только число завершённых заданий. См. [повторную отправку](docs/client-storage.md#durable-multi-device-outbox)
+и [серверный режим](docs/server-trusted.md#blazor-server). Форматы протокола и хранилищ не менялись.
+
+Стандартные интерактивные ленты Blazor при загрузке более 192 сообщений
+оставляют в DOM 32 сообщения в WebAssembly и 64 при серверном рендеринге с интерактивным подключением.
+При прокрутке WebAssembly повторно использует карточки одного типа. Переходы между кнопками с клавиатуры
+сохраняют ограниченное число строк. Модель сохраняет всю загруженную историю. Для обработки
+больших объёмов по-прежнему используйте постраничное чтение. См. [поведение ленты](docs/ui.md#timeline-behavior)
+и [локальный нагрузочный тест](docs/development.md#timeline-load-test).
 
 `Skopka.Chat.UI.Core` хранит только presentation state одного диалога. Для стандартного multi-device пути приложение компонует `ChatMultiDeviceSender` и `MultiDeviceChatContentSender`: движок получает авторизованный список peer/sibling devices, сохраняет точный fan-out plan до сети, создаёт отдельный `MessageId` для каждого устройства и возвращает локальный echo. `IChatContentSender` остаётся заменяемой host-границей. Входящие данные применяются только после `ChatReceiver.ReceiveContentAsync` либо через durable `ChatSyncCoordinator`:
 

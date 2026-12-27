@@ -61,10 +61,19 @@ for (const engine of [chromium, firefox]) {
         const bobId = await connect(bob, 'bob');
         await alice.locator('#message').fill(message);
         await alice.locator('#send').click();
-        await status(alice, 'Queued messages delivered');
+        await status(alice, 'Message sent.');
         await bob.locator('#sync').click();
         await status(bob, 'Synchronized');
         await bob.getByText(message, { exact: true }).waitFor();
+        await bob.waitForFunction(() => !!customElements.get('skopka-chat-feed'));
+        await bob.setViewportSize({ width: 320, height: 740 });
+        if (!await bob.evaluate(() => {
+            const chat = document.querySelector('.browser-chat');
+            return getComputedStyle(chat).backgroundColor === 'rgb(19, 31, 46)' &&
+                document.documentElement.scrollWidth <= document.documentElement.clientWidth &&
+                chat.scrollWidth <= chat.clientWidth;
+        })) throw new Error('Narrow chat layout or host theme was lost.');
+        await bob.setViewportSize({ width: 1280, height: 720 });
         await aliceContext.setOffline(true);
         await alice.locator('#message').fill(offlineMessage);
         await alice.locator('#send').click();

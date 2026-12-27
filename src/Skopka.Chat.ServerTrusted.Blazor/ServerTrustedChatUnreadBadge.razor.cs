@@ -20,6 +20,7 @@ public sealed partial class ServerTrustedChatUnreadBadge : ComponentBase, IAsync
 
     private static readonly TimeSpan MinimumRefreshSpacing = TimeSpan.FromSeconds(1);
 
+    private readonly Lock _stateGate = new();
     private CancellationTokenSource? _lifetime;
     private IServerTrustedChatOperationRunner? _runner;
     private Guid _loadedUserId;
@@ -72,15 +73,22 @@ public sealed partial class ServerTrustedChatUnreadBadge : ComponentBase, IAsync
             return;
         }
 
-        var restart = _lifetime is not null;
-        _lifetime?.Cancel();
-        _lifetime = new CancellationTokenSource();
-        _loadedUserId = UserId;
-        _total = 0;
-        await RefreshAsync(UserId, _lifetime.Token);
-        if (restart && RendererInfo.IsInteractive)
+        CancellationTokenSource? previous;
+        CancellationTokenSource lifetime;
+        var userId = UserId;
+        lock (_stateGate)
         {
-            StartLive(UserId, _lifetime.Token);
+            previous = _lifetime;
+            _lifetime = lifetime = new CancellationTokenSource();
+            _loadedUserId = userId;
+            _total = 0;
+        }
+
+        previous?.Cancel();
+        await RefreshAsync(userId, lifetime.Token);
+        if (previous is not null && RendererInfo.IsInteractive && !lifetime.IsCancellationRequested && !_disposed)
+        {
+            StartLive(userId, lifetime.Token);
         }
     }
 
@@ -96,8 +104,14 @@ public sealed partial class ServerTrustedChatUnreadBadge : ComponentBase, IAsync
     /// <inheritdoc />
     public ValueTask DisposeAsync()
     {
-        _disposed = true;
-        _lifetime?.Cancel();
+        CancellationTokenSource? lifetime;
+        lock (_stateGate)
+        {
+            _disposed = true;
+            lifetime = _lifetime;
+        }
+
+        lifetime?.Cancel();
         GC.SuppressFinalize(this);
         return ValueTask.CompletedTask;
     }
@@ -138,14 +152,18 @@ public sealed partial class ServerTrustedChatUnreadBadge : ComponentBase, IAsync
             return false;
         }
 
-        if (cancellationToken.IsCancellationRequested)
+        lock (_stateGate)
         {
-            return false;
-        }
+            if (cancellationToken.IsCancellationRequested || _disposed || _loadedUserId != userId)
+            {
+                return false;
+            }
 
-        var changed = total != _total;
-        _total = Math.Max(0, total);
-        return changed;
+            var normalized = Math.Max(0, total);
+            var changed = normalized != _total;
+            _total = normalized;
+            return changed;
+        }
     }
 
     private async Task RunRefreshesAsync(Guid userId, ChannelReader<bool> reader, CancellationToken cancellationToken)

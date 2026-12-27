@@ -5,7 +5,7 @@
 <ServerTrustedChat @ref="_chat"
                    ConversationId="ConversationId"
                    UserId="UserId"
-                   Strings="ServerTrustedChatStrings.Russian"
+                   Strings="ChatStrings"
                    CssClass="sample-chat"
                    CatchUpInterval="TimeSpan.FromSeconds(10)"
                    AllowAttachments="true"
@@ -13,6 +13,7 @@
                    AttachmentUrl="@(attachment => $"/chat/attachments/{attachment.Id}")"
                    DraftReferenceType="@(string.IsNullOrEmpty(LessonId) ? null : "lesson")"
                    DraftReferenceId="@LessonId"
+                   AuthorName="@(message => message.AuthorUserId == UserId ? "Вы" : message.AuthorLabel switch { "teacher" => "Преподаватель", "learner" => "Ученик", _ => message.AuthorLabel })"
                    ReferenceLabel="@(reference => reference.Type == "lesson" ? $"Урок {reference.Id}" : $"Задача {reference.Id}")"
                    ParticipantName="@(participant => participant.Label switch { "parent" => "родитель", "teacher" => "преподаватель", "learner" => "ученик", _ => participant.Label })"
                    ReportReasons="Reasons"
@@ -20,6 +21,7 @@
                    TimeFormatter="@(time => time.ToOffset(TimeSpan.FromHours(3)).ToString("dd.MM HH:mm", System.Globalization.CultureInfo.InvariantCulture))" />
 
 @code {
+    private static readonly ServerTrustedChatStrings ChatStrings = ServerTrustedChatStrings.Russian with { ComposerPlaceholder = "Сообщение" };
     private static readonly IReadOnlyList<string> Reasons = ["abuse", "spam"];
 
     [Parameter, EditorRequired]

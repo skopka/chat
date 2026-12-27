@@ -10,6 +10,8 @@ namespace Skopka.Chat.Client.Storage;
 public interface IChatOutboxStore : IChatFanOutPlanStore
 {
     /// <summary>Reads a bounded stable batch of incomplete encrypted plans for restart recovery.</summary>
+    /// <remarks>Built-in stores advance an in-memory cursor after a full batch is consumed and wrap at the end.
+    /// A newly opened store starts at the beginning. A batch is not a delivery-order guarantee.</remarks>
     IAsyncEnumerable<ChatFanOutPlan> ReadPendingAsync(
         int maximumCount = 50,
         CancellationToken cancellationToken = default);

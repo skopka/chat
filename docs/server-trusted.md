@@ -228,8 +228,23 @@ scope.
 `UserId` is trustworthy only because server-rendered component descriptors are protected by ASP.NET Core Data
 Protection and validated when the circuit starts; share Data Protection keys across replicas and never take the
 user from a query string or a WebAssembly component. Every engine call is still authorized. During prerender the
-component renders the first page read-only and persists it; it subscribes to signals, runs catch-up and marks
+component renders the first page read-only. It subscribes to signals, runs catch-up and marks
 messages read only when interactive and only while the document is visible.
+
+In 0.22.0 the component persists snapshots of up to 8 KiB of serialized JSON.
+Larger histories still render, then the interactive component reads a fresh authorized page. This leaves space
+for protection and encoding in the circuit startup frame. Check the combined startup size when hosting multiple
+islands. The optional `chatTimeline.js` module in the same static asset directory as `serverTrustedChat.js`
+keeps the newest message in view near the bottom and preserves the reading position during history paging.
+Read markers continue to depend on document visibility. Scrolling up does not suspend them.
+Losing access clears pending uploads from the composer. If a previous upload finishes after access
+has been restored, its result is discarded and the unbound blob remains subject to pending-attachment cleanup.
+
+The default interactive view mounts a window of 64 messages once the loaded history exceeds 192.
+The view model and circuit still retain the loaded data. Large jumps may require a circuit round trip.
+Replacing message, body, attachment or reference templates preserves full rendering. Keyboard
+navigation keeps the window bounded as focus moves between messages. For search and printing,
+see [timeline behavior](ui.md#timeline-behavior).
 
 Replace `MessageBodyTemplate` to render Markdown with the host's sanitizing renderer; default rendering is
 HTML-encoded text. Strings come from `ServerTrustedChatStrings` (English `Default`, Russian `Russian`) and colors

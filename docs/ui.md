@@ -122,6 +122,37 @@ The package uses CSS isolation. A normal Blazor application includes referenced-
 
 The standard composer shows a photo/video picker only when `AttachmentSender` is supplied. Its unchecked default uses media `Auto` mode; the user can select “Send as file” for byte-exact `File` mode. The callback owns browser stream limits and maps the selection to `Skopka.Chat.Media`; see [media.md](media.md) for the prepare → encrypt → upload example. Applications can omit the callback or replace `ComposerTemplate` to provide a different picker and policy.
 
+### Timeline behavior
+
+Serve the package's static assets under `_content/Skopka.Chat.UI.Blazor/`. The optional `chatTimeline.js`
+module observes element sizes locally. A new conversation starts at the end. New rows and composer size changes
+keep the last message visible while the reader is within 32 CSS pixels of the bottom. Scrolling up pauses following.
+Prepending older messages preserves the first retained row's position. Use a stable keyed root element for a
+custom message template. Native scrolling still works without the module.
+
+With more than 192 loaded messages the default interactive component mounts 32 rows in
+WebAssembly and 64 over an interactive server circuit. WebAssembly recycles cards as they
+leave the window. A DOM element can represent a different message after scrolling.
+Resolve actions and lookups by logical content ID. Avoid holding references to rendered elements.
+The browser estimates the height outside that window and uses measured positions inside it.
+For very long histories the browser scales the off-screen spacers to stay within layout limits.
+Visible rows retain their measured heights. Scrollbar positions are approximate.
+The component preserves the reading position when a single arrival or a burst first takes
+the list above the threshold. Fast scrollbar jumps can briefly wait for new rows.
+Browser find, print and select-all can only see mounted rows. For complete results use the host's
+history or search feature. Custom row or attachment templates, static rendering, and failure to load
+the module use the full list. Tab and Shift+Tab move through the mounted controls and scrolling
+updates the window as focus advances. An exceptionally tall viewport that fits the whole window
+falls back to the full list.
+The model still holds all loaded events. Page and limit the history in the host.
+When replacing a large conversation, unmount the previous chat before building the new
+model. The browser sample clears its model, calls `StateHasChanged()` and awaits `Task.Yield()`
+before replaying the next history. This lets the parent release references from its previous
+render tree. It does not erase managed memory or force WebAssembly to shrink its heap.
+
+The default composer validates UTF-8 length and blocks submission of an older draft while the displayed input
+is invalid. The default timeline avoids re-rendering on each keystroke. Custom templates can still depend on the draft.
+
 ## MAUI control
 
 `SkopkaChatView` is the native equivalent over the same `ChatViewModel`:
@@ -139,9 +170,15 @@ The standard composer shows a photo/video picker only when `AttachmentSender` is
 
 The default timeline is a virtualized `CollectionView`. `MauiChatPresentation` keeps wrapper identities stable by `ChatContentId`, updates them on the MAUI dispatcher and reports prepend/change information so the view can preserve the scroll anchor or auto-scroll only when the user is already near the end. XAML uses compiled bindings; custom data templates should declare their own `x:DataType` to keep trimming/AOT behavior predictable.
 
+Notifications queued before the dispatcher runs share one refresh. `DiffApplied` describes
+the resulting snapshot. Use the event journal to track individual deliveries.
+
 The control exposes `MessageTemplate`, `AttachmentTemplate`, `ComposerTemplate` and `EmptyTemplate`, localized `MauiChatStrings`, reaction commands and overridable light/dark resources. Default bubbles include reply, forward, reaction, edit and authenticated-download actions. All file, forward and page-loading operations are host callbacks with generic failure state. A callback never causes an attachment URI/path to be opened automatically.
 
 History remains outside UI. A MAUI host normally connects `LoadOlderRequested` to `ChatHistoryPager.LoadPreviousAsync` and gives `ChatSyncCoordinator` the same idempotent projection registry. See [maui.md](maui.md) for lifecycle, SecureStorage and file handling.
+
+In 0.22.0, a pending attachment selection is ignored if the control is disposed or now
+shows a different view model. The host still owns cleanup of files or uploads created by its callback.
 
 ## Replacement levels
 
@@ -157,6 +194,6 @@ Templates receive decrypted managed strings. Razor text expressions HTML-encode 
 
 ## Deliberate limits
 
-The components are a conversation surface, not a product shell. They do not provide routing, authentication, contacts, conversation selection, device verification dialogs, protected history, notifications, push/background execution, automatic attachment previews or cross-device history synchronization. MAUI provides timeline virtualization; Blazor intentionally remains a simpler adaptable surface. The default attachment card never embeds remote media; the host retrieves and authenticates it. The default forward action raises a callback so the host can choose a target conversation; it never invents one, and attachment forwarding is not implemented.
+The components are a conversation surface, not a product shell. They do not provide routing, authentication, contacts, conversation selection, device verification dialogs, protected history, notifications, push/background execution, automatic attachment previews or cross-device history synchronization. MAUI provides timeline virtualization. The current Blazor source also windows the standard interactive timeline. The default attachment card never embeds remote media; the host retrieves and authenticates it. The default forward action raises a callback so the host can choose a target conversation; it never invents one, and attachment forwarding is not implemented.
 
 Drafts, edit buffers, pre-edit composer state, reply previews and projected messages are plaintext managed strings and cannot be reliably zeroed. Keep component lifetime and browser/server logs bounded, use protected local persistence where needed, review Blazor Server circuit exposure, and never treat E2EE as local-at-rest protection.

@@ -1,0 +1,87 @@
+@using Skopka.Chat.Client
+@using Skopka.Chat.Attachments
+@using Skopka.Chat.Protocol
+@using Skopka.Chat.UI
+@using Skopka.Chat.UI.Blazor
+@using TimelineLoad
+@using Microsoft.AspNetCore.Components.Web
+@implements IChatContentSender
+
+<input id="count" type="number" @bind="_count" />
+<label><input id="attachments" type="checkbox" @bind="_attachments" /> Include attachments</label>
+<button id="load" @onclick="Load">Load</button>
+<button id="burst" @onclick="Burst">Append 100</button>
+@if (_chat is not null)
+{
+    <SkopkaChat ViewModel="_chat" />
+}
+
+@code {
+    // Test assembly only. Keep the forced GC outside all timed frame measurements.
+    [Microsoft.JSInterop.JSInvokable]
+    public static long MeasureManagedBytes() => GC.GetTotalMemory(forceFullCollection: true);
+
+    [Microsoft.JSInterop.JSInvokable]
+    public static long AllocatedBytes() => GC.GetTotalAllocatedBytes(precise: true);
+
+    private static WeakReference<ChatViewModel>? _previous;
+
+    [Microsoft.JSInterop.JSInvokable]
+    public static bool PreviousAlive() => _previous is not null && _previous.TryGetTarget(out _);
+
+    private int _count = 100;
+    private bool _attachments;
+    private int _sent;
+    private ChatViewModel? _chat;
+    private readonly DeviceId _device = DeviceId.New();
+
+    private async Task Load()
+    {
+        if (_count is < 1 or > 100000) return;
+        if (_chat is not null)
+        {
+            _previous = new(_chat);
+            // Unmount the old conversation before constructing the replacement.
+            _chat = null;
+            StateHasChanged();
+            await Task.Yield();
+        }
+        _sent = 0;
+        var model = new ChatViewModel(ConversationId.New(), UserId.New(), this);
+        var peer = UserId.New();
+        var peerDevice = DeviceId.New();
+        ChatContentId? previous = null;
+        for (var i = 1; i <= _count; i++)
+        {
+            var id = ChatContentId.New();
+            var own = i % 2 == 0;
+            var reply = i % 5 == 0 ? previous : null;
+            var length = 128 + i % 3000;
+            model.Apply(new ReceivedChatContent(MessageId.New(), model.ConversationId,
+                own ? model.CurrentUserId : peer, own ? _device : peerDevice, DateTimeOffset.UnixEpoch.AddSeconds(i),
+                _attachments && i % 4 == 0
+                    ? new ChatAttachmentContent(id, AttachmentId.New(), $"synthetic-{i:D6}.pdf", "application/pdf",
+                        length, length + 20, 4096, new byte[32], new byte[32], new byte[16], History.Line(i), reply)
+                    : new ChatTextContent(id, History.Line(i), reply)));
+            previous = id;
+        }
+        _chat = model;
+    }
+
+    private void Burst()
+    {
+        if (_chat is not { } model || model.Timeline.Count > 100006) return;
+        var start = model.Timeline.Count;
+        for (var i = 1; i <= 100; i++)
+        {
+            model.Apply(new ReceivedChatContent(MessageId.New(), model.ConversationId,
+                model.CurrentUserId, _device, DateTimeOffset.UnixEpoch.AddDays(3).AddSeconds(start + i),
+                new ChatTextContent(ChatContentId.New(), History.Line(start + i))));
+        }
+    }
+
+    public ValueTask<ChatContentSendResult> SendAsync(ConversationId conversationId, ChatContent content,
+        CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(ChatContentSendResult.Success(new ReceivedChatContent(MessageId.New(), conversationId,
+            _chat!.CurrentUserId, _device, DateTimeOffset.UnixEpoch.AddDays(2).AddSeconds(++_sent), content)));
+}

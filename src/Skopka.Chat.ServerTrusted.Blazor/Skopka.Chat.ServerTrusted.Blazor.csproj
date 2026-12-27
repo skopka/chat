@@ -5,6 +5,7 @@
     <Description>Server-trusted (no end-to-end encryption) Blazor Server components for Skopka.Chat: prerender-safe conversation, live updates through content-free signals and an unread badge.</Description>
     <PackageTags>chat;server-trusted;blazor;blazor-server;skopka</PackageTags>
   </PropertyGroup>
+  <Import Project="..\Shared\ChatTimeline.targets" />
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Components.Web" />
     <ProjectReference Include="..\Skopka.Chat.ServerTrusted\Skopka.Chat.ServerTrusted.csproj" />

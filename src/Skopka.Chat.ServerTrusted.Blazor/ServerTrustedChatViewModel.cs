@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 namespace Skopka.Chat.ServerTrusted.Blazor;
 
 /// <summary>Generic, expected failure retained by the view-model. It never carries remote or exception text.</summary>
@@ -44,7 +46,8 @@ public sealed class ServerTrustedChatViewModel
     private readonly Dictionary<TrustedMessageId, TrustedMessage> _byId = [];
     private readonly HashSet<TrustedMessageId> _reported = [];
 
-    private TrustedMessage[] _timeline = [];
+    private readonly ImmutableList<TrustedMessage>.Builder _ordered = ImmutableList.CreateBuilder<TrustedMessage>();
+    private ImmutableList<TrustedMessage> _timeline = [];
     private TrustedConversationView? _conversation;
     private TrustedParticipant[] _observers = [];
     private long _revision;
@@ -54,6 +57,7 @@ public sealed class ServerTrustedChatViewModel
     private int _maxAttachmentsPerMessage = DefaultMaxAttachmentsPerMessage;
     private long _maxAttachmentBytes = DefaultMaxAttachmentBytes;
     private int _uploadsInFlight;
+    private long _uploadGeneration;
     private readonly List<TrustedAttachmentInfo> _pendingAttachments = [];
     private readonly List<HostReference> _references = [];
     private TrustedAttachmentInfo[] _pendingAttachmentsSnapshot = [];
@@ -453,7 +457,7 @@ public sealed class ServerTrustedChatViewModel
                     return false;
                 }
 
-                before = _timeline.Length == 0 ? null : _timeline[0].Sequence;
+                before = _timeline.Count == 0 ? null : _timeline[0].Sequence;
             }
 
             ServerTrustedChatResult<TrustedMessagePage> result;
@@ -485,6 +489,11 @@ public sealed class ServerTrustedChatViewModel
 
             lock (_gate)
             {
+                if (!_isLoaded)
+                {
+                    return false;
+                }
+
                 foreach (var message in result.Value.Messages)
                 {
                     UpsertLocked(message, fromChanges: false);
@@ -547,6 +556,14 @@ public sealed class ServerTrustedChatViewModel
                 return false;
             }
 
+            // Removal and re-enrollment can both happen between signals. The new reader may have
+            // a narrower history window even when no message revision has changed.
+            if (OwnParticipant?.HistoryVisibleFromSequence != outcome.View!.Participant.HistoryVisibleFromSequence)
+            {
+                SetUnavailable();
+                return await LoadCoreAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             if (outcome.Exhausted)
             {
                 return await LoadCoreAsync(cancellationToken).ConfigureAwait(false);
@@ -559,14 +576,25 @@ public sealed class ServerTrustedChatViewModel
                     return false;
                 }
 
-                SetConversationLocked(outcome.View!);
+                var view = outcome.View;
+                if (outcome.Messages.Count == 0 && _revision == outcome.Cursor && _conversation is { } current &&
+                    current.Conversation == view.Conversation && current.Participant == view.Participant &&
+                    current.UnreadCount == view.UnreadCount && current.Participants.SequenceEqual(view.Participants))
+                {
+                    return true;
+                }
+
+                SetConversationLocked(view);
                 foreach (var message in outcome.Messages)
                 {
                     UpsertLocked(message, fromChanges: true);
                 }
 
                 _revision = Math.Max(_revision, outcome.Cursor);
-                RebuildLocked();
+                if (outcome.Messages.Count != 0)
+                {
+                    RebuildLocked();
+                }
             }
 
             RaiseChanged();
@@ -625,7 +653,7 @@ public sealed class ServerTrustedChatViewModel
     {
         lock (_gate)
         {
-            if (!CanWriteLocked || !_byId.TryGetValue(messageId, out var message) || message.IsTombstone ||
+            if (!CanWriteLocked || _isBusy || !_byId.TryGetValue(messageId, out var message) || message.IsTombstone ||
                 message.AuthorUserId != UserId || message.Text is null)
             {
                 return false;
@@ -750,8 +778,8 @@ public sealed class ServerTrustedChatViewModel
             lock (_gate)
             {
                 _isBusy = false;
-                UpsertLocked(result.Value, fromChanges: false);
-                RebuildLocked();
+                ApplyWriteLocked(result.Value);
+
                 if (string.Equals(_draft, draft, StringComparison.Ordinal))
                 {
                     _draft = string.Empty;
@@ -800,10 +828,12 @@ public sealed class ServerTrustedChatViewModel
     /// <summary>
     /// Uploads one attachment for the next message through the engine (host validation, bounded size). Uploads are
     /// rejected while editing or when <see cref="MaxAttachmentsPerMessage"/> would be exceeded.
+    /// Returns false if access was lost before completion, even if the conversation has since reloaded.
     /// </summary>
     public async ValueTask<bool> UploadAttachmentAsync(string fileName, string contentType, Stream content, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(content);
+        long generation;
         lock (_gate)
         {
             if (!CanUploadLocked)
@@ -816,6 +846,7 @@ public sealed class ServerTrustedChatViewModel
                 return false;
             }
 
+            generation = _uploadGeneration;
             _uploadsInFlight++;
             _failure = ServerTrustedChatFailure.None;
         }
@@ -830,23 +861,24 @@ public sealed class ServerTrustedChatViewModel
         }
         catch (Exception exception) when (IsOperationFailure(exception, cancellationToken))
         {
-            EndUpload(null, ServerTrustedChatFailure.Failed);
+            EndUpload(generation, null, ServerTrustedChatFailure.Failed);
             return false;
         }
         catch
         {
-            EndUpload(null, ServerTrustedChatFailure.None);
+            EndUpload(generation, null, ServerTrustedChatFailure.None);
             throw;
         }
 
         if (result.IsSuccess && result.Value is not null)
         {
-            EndUpload(result.Value, ServerTrustedChatFailure.None);
-            return true;
+            return EndUpload(generation, result.Value, ServerTrustedChatFailure.None);
         }
 
-        EndUpload(null, ServerTrustedChatFailure.None);
-        await HandleWriteFailureAsync(result.Status, cancellationToken, ServerTrustedChatFailure.AttachmentRejected).ConfigureAwait(false);
+        if (EndUpload(generation, null, ServerTrustedChatFailure.None))
+        {
+            await HandleWriteFailureAsync(result.Status, cancellationToken, ServerTrustedChatFailure.AttachmentRejected).ConfigureAwait(false);
+        }
         return false;
     }
 
@@ -1069,9 +1101,9 @@ public sealed class ServerTrustedChatViewModel
             lock (_gate)
             {
                 _isBusy = false;
-                UpsertLocked(result.Value, fromChanges: false);
-                RebuildLocked();
-                if (_editing == target)
+                ApplyWriteLocked(result.Value);
+
+                if (_editing == target && string.Equals(_draft, text, StringComparison.Ordinal))
                 {
                     RestoreStashLocked();
                 }
@@ -1118,18 +1150,7 @@ public sealed class ServerTrustedChatViewModel
         {
             lock (_gate)
             {
-                UpsertLocked(result.Value, fromChanges: false);
-                RebuildLocked();
-                if (_editing == messageId)
-                {
-                    RestoreStashLocked();
-                }
-
-                if (_replyTo == messageId)
-                {
-                    _replyTo = null;
-                    _pendingClientMessageId = null;
-                }
+                ApplyWriteLocked(result.Value);
             }
 
             RaiseChanged();
@@ -1174,8 +1195,11 @@ public sealed class ServerTrustedChatViewModel
         {
             lock (_gate)
             {
-                _reported.Add(messageId);
-                _failure = ServerTrustedChatFailure.None;
+                if (_isLoaded)
+                {
+                    _reported.Add(messageId);
+                    _failure = ServerTrustedChatFailure.None;
+                }
             }
 
             RaiseChanged();
@@ -1195,7 +1219,7 @@ public sealed class ServerTrustedChatViewModel
         long latest;
         lock (_gate)
         {
-            if (!_isLoaded || _timeline.Length == 0)
+            if (!_isLoaded || _timeline.Count == 0)
             {
                 return false;
             }
@@ -1263,6 +1287,7 @@ public sealed class ServerTrustedChatViewModel
         lock (_gate)
         {
             _byId.Clear();
+            _ordered.Clear();
             foreach (var message in snapshot.Messages)
             {
                 UpsertLocked(message, fromChanges: false);
@@ -1312,6 +1337,7 @@ public sealed class ServerTrustedChatViewModel
         lock (_gate)
         {
             _byId.Clear();
+            _ordered.Clear();
             foreach (var message in loaded.Page.Value.Messages)
             {
                 UpsertLocked(message, fromChanges: false);
@@ -1403,7 +1429,8 @@ public sealed class ServerTrustedChatViewModel
             return;
         }
 
-        if (!view.IsSuccess || view.Value is null)
+        if (!view.IsSuccess || view.Value is null ||
+            OwnParticipant?.HistoryVisibleFromSequence != view.Value.Participant.HistoryVisibleFromSequence)
         {
             SetUnavailable();
             return;
@@ -1416,7 +1443,7 @@ public sealed class ServerTrustedChatViewModel
                 SetConversationLocked(view.Value);
             }
 
-            if (failureWhenReadable != ServerTrustedChatFailure.None)
+            if (_isLoaded && failureWhenReadable != ServerTrustedChatFailure.None)
             {
                 _failure = failureWhenReadable;
             }
@@ -1430,15 +1457,24 @@ public sealed class ServerTrustedChatViewModel
         lock (_gate)
         {
             _byId.Clear();
+            _ordered.Clear();
             _timeline = [];
             _conversation = null;
             _observers = [];
             _hasMoreBefore = false;
             _isLoaded = false;
+            if (_editing is not null)
+            {
+                RestoreStashLocked();
+            }
+
             _replyTo = null;
-            _editing = null;
+            _reported.Clear();
             _stashedReplyTo = null;
             _pendingClientMessageId = null;
+            // A response from a previous participation must not populate a new draft.
+            _uploadGeneration++;
+            _uploadsInFlight = 0;
             _pendingAttachments.Clear();
             RebuildDraftLocked();
             _failure = ServerTrustedChatFailure.Unavailable;
@@ -1467,7 +1503,7 @@ public sealed class ServerTrustedChatViewModel
         lock (_gate)
         {
             _isBusy = false;
-            if (failure != ServerTrustedChatFailure.None)
+            if (failure != ServerTrustedChatFailure.None && (_isLoaded || _failure != ServerTrustedChatFailure.Unavailable))
             {
                 _failure = failure;
             }
@@ -1497,6 +1533,15 @@ public sealed class ServerTrustedChatViewModel
         }
     }
 
+    private void ApplyWriteLocked(TrustedMessage message)
+    {
+        if (_isLoaded && _conversation is { } view && message.Sequence >= view.Participant.HistoryVisibleFromSequence)
+        {
+            UpsertLocked(message, fromChanges: false);
+            RebuildLocked();
+        }
+    }
+
     private void UpsertLocked(TrustedMessage message, bool fromChanges)
     {
         if (message.ConversationId != ConversationId)
@@ -1506,25 +1551,52 @@ public sealed class ServerTrustedChatViewModel
 
         if (_byId.TryGetValue(message.Id, out var existing))
         {
-            if (message.ChangeRevision >= existing.ChangeRevision)
+            if (message.ChangeRevision < existing.ChangeRevision) return;
+            var oldIndex = _ordered.BinarySearch(existing, SequenceOrder);
+            if (message.Sequence == existing.Sequence)
             {
+                _ordered[oldIndex] = message;
                 _byId[message.Id] = message;
+                return;
             }
 
-            return;
+            _ordered.RemoveAt(oldIndex);
         }
-
-        // A change to a message older than the loaded window would leave a gap that LoadOlderAsync skips.
-        if (fromChanges && _hasMoreBefore && _timeline.Length > 0 && message.Sequence < _timeline[0].Sequence)
+        else if (fromChanges && _hasMoreBefore && _timeline.Count > 0 && message.Sequence < _timeline[0].Sequence)
         {
+            // An older change would leave a gap that LoadOlderAsync skips.
             return;
         }
 
+        var index = _ordered.BinarySearch(message, SequenceOrder);
+        _ordered.Insert(~index, message);
         _byId[message.Id] = message;
     }
 
-    private void RebuildLocked() =>
-        _timeline = _byId.Values.OrderBy(static item => item.Sequence).ThenBy(static item => item.Id.Value).ToArray();
+    private static readonly IComparer<TrustedMessage> SequenceOrder =
+        Comparer<TrustedMessage>.Create(static (left, right) =>
+        {
+            var sequence = left.Sequence.CompareTo(right.Sequence);
+            return sequence != 0 ? sequence : left.Id.Value.CompareTo(right.Id.Value);
+        });
+
+    private void RebuildLocked()
+    {
+        // Publish immutable snapshots that share untouched subtrees across pages and edits.
+        _timeline = _ordered.ToImmutable();
+
+        // Deletions can originate in a different session, including while editing a reply.
+        if (_editing is { } editing && (!_byId.TryGetValue(editing, out var current) || current.IsTombstone))
+        {
+            RestoreStashLocked();
+        }
+
+        if (_replyTo is { } reply && (!_byId.TryGetValue(reply, out var target) || target.IsTombstone))
+        {
+            _replyTo = null;
+            _pendingClientMessageId = null;
+        }
+    }
 
     private void RestoreStashLocked()
     {
@@ -1558,26 +1630,34 @@ public sealed class ServerTrustedChatViewModel
         _referencesSnapshot = [.. _references];
     }
 
-    private void EndUpload(TrustedAttachmentInfo? uploaded, ServerTrustedChatFailure failure)
+    private bool EndUpload(long generation, TrustedAttachmentInfo? uploaded, ServerTrustedChatFailure failure)
     {
+        var accepted = uploaded is null;
         lock (_gate)
         {
-            _uploadsInFlight = Math.Max(0, _uploadsInFlight - 1);
-            if (uploaded is not null && _isLoaded && _pendingAttachments.Count < _maxAttachmentsPerMessage &&
+            if (generation != _uploadGeneration)
+            {
+                return false;
+            }
+
+            _uploadsInFlight--;
+            if (uploaded is not null && CanWriteLocked && _pendingAttachments.Count < _maxAttachmentsPerMessage &&
                 !_pendingAttachments.Any(item => item.Id == uploaded.Id))
             {
+                accepted = true;
                 _pendingAttachments.Add(uploaded);
                 _pendingClientMessageId = null;
                 RebuildDraftLocked();
             }
 
-            if (failure != ServerTrustedChatFailure.None)
+            if (failure != ServerTrustedChatFailure.None && (_isLoaded || _failure != ServerTrustedChatFailure.Unavailable))
             {
                 _failure = failure;
             }
         }
 
         RaiseChanged();
+        return accepted;
     }
 
     private static bool IsOperationFailure(Exception exception, CancellationToken cancellationToken) =>

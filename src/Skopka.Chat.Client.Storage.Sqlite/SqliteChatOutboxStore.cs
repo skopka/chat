@@ -17,6 +17,7 @@ public sealed class SqliteChatOutboxStore : IChatOutboxStore, IDisposable
     private readonly SemaphoreSlim _initializationGate = new(1, 1);
     private volatile bool _initialized;
     private bool _disposed;
+    private PendingKey? _pendingCursor;
 
     /// <summary>Creates a durable outbox over a host-owned file-backed SQLite database.</summary>
     public SqliteChatOutboxStore(string connectionString)
@@ -327,32 +328,11 @@ public sealed class SqliteChatOutboxStore : IChatOutboxStore, IDisposable
         }
 
         await InitializeAsync(cancellationToken).ConfigureAwait(false);
-        var keys = new List<(ConversationId ConversationId, ChatContentId ContentId)>(maximumCount);
-        await using (var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false))
-        await using (var command = connection.CreateCommand())
+        var after = Volatile.Read(ref _pendingCursor);
+        var keys = await PendingKeysAsync(after, maximumCount, cancellationToken).ConfigureAwait(false);
+        if (after is not null && keys.Count == 0)
         {
-            command.CommandText = """
-                SELECT conversation_id, content_id
-                FROM chat_outbox_plans
-                WHERE completed_at_utc_ticks IS NULL
-                ORDER BY sent_at_utc_ticks, content_id
-                LIMIT $limit;
-                """;
-            command.Parameters.AddWithValue("$limit", maximumCount);
-            try
-            {
-                await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-                {
-                    keys.Add((
-                        new ConversationId(ReadGuid(reader, 0)),
-                        new ChatContentId(ReadGuid(reader, 1))));
-                }
-            }
-            catch (SqliteException exception)
-            {
-                throw StorageFailure(exception);
-            }
+            keys = await PendingKeysAsync(null, maximumCount, cancellationToken).ConfigureAwait(false);
         }
 
         foreach (var key in keys)
@@ -364,6 +344,49 @@ public sealed class SqliteChatOutboxStore : IChatOutboxStore, IDisposable
                 yield return plan;
             }
         }
+
+        // Rotate only fully consumed batches. Abandoned reads and restarts keep exact retries available.
+        Interlocked.CompareExchange(ref _pendingCursor, keys.Count == maximumCount ? keys[^1] : null, after);
+    }
+
+    private sealed record PendingKey(ConversationId ConversationId, ChatContentId ContentId, long SentAtTicks);
+
+    private async Task<List<PendingKey>> PendingKeysAsync(PendingKey? after, int maximumCount, CancellationToken cancellationToken)
+    {
+        var keys = new List<PendingKey>(maximumCount);
+        await using (var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false))
+        await using (var command = connection.CreateCommand())
+        {
+            command.CommandText = """
+                SELECT conversation_id, content_id, sent_at_utc_ticks
+                FROM chat_outbox_plans
+                WHERE completed_at_utc_ticks IS NULL
+                  AND (sent_at_utc_ticks, content_id, conversation_id) > ($ticks, $content, $conversation)
+                ORDER BY sent_at_utc_ticks, content_id, conversation_id
+                LIMIT $limit;
+                """;
+            command.Parameters.AddWithValue("$ticks", after?.SentAtTicks ?? -1);
+            AddBlob(command, "$content", ToBytes(after?.ContentId.Value ?? Guid.Empty));
+            AddBlob(command, "$conversation", ToBytes(after?.ConversationId.Value ?? Guid.Empty));
+            command.Parameters.AddWithValue("$limit", maximumCount);
+            try
+            {
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    keys.Add(new PendingKey(
+                        new ConversationId(ReadGuid(reader, 0)),
+                        new ChatContentId(ReadGuid(reader, 1)),
+                        reader.GetInt64(2)));
+                }
+            }
+            catch (SqliteException exception)
+            {
+                throw StorageFailure(exception);
+            }
+        }
+
+        return keys;
     }
 
     /// <inheritdoc />

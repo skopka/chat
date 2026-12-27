@@ -51,6 +51,7 @@ for (const engine of [chromium, firefox]) {
         const completions = await Promise.all([run('race-retry'), run('race-retry', second)]);
         if (completions.sort().join(',') !== 'ok:0,ok:1') throw new Error('Concurrent delivery was not serialized');
         await second.close();
+        await run('fair-retry');
         await run('no-ack');
         await page.evaluate(() => {
             globalThis.originalChatPut = IDBObjectStore.prototype.put;

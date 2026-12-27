@@ -44,12 +44,14 @@
                   aria-label="@Strings.Composer"
                   placeholder="@Strings.ComposerPlaceholder"
                   maxlength="@DraftLengthLimit"
+                  rows="1"
+                  aria-invalid="@(_draftRejected ? "true" : "false")"
                   disabled="@ViewModel.IsSendingDraft"
                   value="@ViewModel.DraftText"
                   @oninput="OnInput"></textarea>
         <button type="button"
                 class="skopka-chat-composer__send"
-                disabled="@(!ViewModel.CanSendDraft)"
+                disabled="@(_draftRejected || !ViewModel.CanSendDraft)"
                 @onclick="SendAsync">@(ViewModel.IsEditing ? Strings.Save : Strings.Send)</button>
     </div>
 
@@ -79,11 +81,14 @@
 
 @code {
     private bool _draftRejected;
+    private string? _draftAtRejection;
     private bool _attachmentRejected;
     private bool _attachmentFailed;
     private bool _attachmentPending;
     private bool _sendAsFile;
     private readonly CancellationTokenSource _lifetime = new();
+    private ChatViewModel? _subscribedViewModel;
+    private bool _refreshPending;
 
     /// <summary>Owning presentation model.</summary>
     [Parameter, EditorRequired]
@@ -114,6 +119,15 @@
         {
             throw new ArgumentOutOfRangeException(nameof(MaxMediaSelectionBytes));
         }
+
+        if (!ReferenceEquals(_subscribedViewModel, ViewModel))
+        {
+            Unsubscribe();
+            _draftRejected = false;
+            _draftAtRejection = null;
+            _subscribedViewModel = ViewModel;
+            _subscribedViewModel.StateChanged += HandleStateChanged;
+        }
     }
 
     private void OnInput(ChangeEventArgs args)
@@ -122,16 +136,22 @@
         {
             ViewModel.SetDraftText(args.Value?.ToString() ?? string.Empty);
             _draftRejected = false;
+            _draftAtRejection = null;
         }
         catch (ArgumentException)
         {
             _draftRejected = true;
+            _draftAtRejection = ViewModel.DraftText;
         }
     }
 
     private async Task SendAsync()
     {
-        _draftRejected = false;
+        if (_draftRejected)
+        {
+            return;
+        }
+
         var editing = ViewModel.IsEditing;
         if (!await ViewModel.TrySendDraftAsync() && ViewModel.HasCommandError)
         {
@@ -175,9 +195,39 @@
     /// <inheritdoc />
     public void Dispose()
     {
+        Unsubscribe();
         _lifetime.Cancel();
         _lifetime.Dispose();
         GC.SuppressFinalize(this);
+    }
+
+    private void HandleStateChanged(object? sender, EventArgs args) => _ = InvokeAsync(async () =>
+    {
+        if (_refreshPending) return;
+        if (RendererInfo.IsInteractive)
+        {
+            _refreshPending = true;
+            await Task.Yield();
+            _refreshPending = false;
+        }
+
+        if (_subscribedViewModel is null) return;
+        if (_draftRejected && !string.Equals(_draftAtRejection, ViewModel.DraftText, StringComparison.Ordinal))
+        {
+            _draftRejected = false;
+            _draftAtRejection = null;
+        }
+
+        StateHasChanged();
+    });
+
+    private void Unsubscribe()
+    {
+        if (_subscribedViewModel is not null)
+        {
+            _subscribedViewModel.StateChanged -= HandleStateChanged;
+            _subscribedViewModel = null;
+        }
     }
 
     private string GetReplyLabel(IProjectedChatItem item) => item switch

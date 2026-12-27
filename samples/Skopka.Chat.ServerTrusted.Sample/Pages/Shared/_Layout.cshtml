@@ -13,20 +13,30 @@
 </head>
 <body>
     <header class="top">
-        <strong>Server-trusted sample</strong>
-        <span class="warning">Сервер читает сообщения: E2EE нет. Только синтетические данные.</span>
+        <strong class="brand">
+            <svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+                <rect width="32" height="32" rx="10" fill="currentColor" />
+                <path d="M8 11a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3h-7l-6 4z" stroke="white" stroke-width="2" stroke-linejoin="round" />
+                <path d="M13 14.5h6" stroke="white" stroke-width="2" stroke-linecap="round" />
+            </svg>
+            Skopka.Chat
+        </strong>
         @if (signedIn)
         {
-            <span>@current.DisplayName</span>
-            <span class="badge-slot">Непрочитано:
+            <span class="identity">@current.DisplayName</span>
+            <span class="badge-slot">
                 <component type="typeof(Skopka.Chat.ServerTrusted.Blazor.ServerTrustedChatUnreadBadge)" render-mode="ServerPrerendered"
                            param-UserId="current.Id" />
             </span>
             <form method="post" action="/signout"><button type="submit">Выйти</button></form>
         }
     </header>
+    <p class="warning">Демо без сквозного шифрования. Сервер читает сообщения. Используйте только вымышленные данные.</p>
     <main>@RenderBody()</main>
-    <persist-component-state />
-    <script src="_framework/blazor.server.js"></script>
+    @if (signedIn)
+    {
+        <persist-component-state />
+        <script src="_framework/blazor.server.js"></script>
+    }
 </body>
 </html>

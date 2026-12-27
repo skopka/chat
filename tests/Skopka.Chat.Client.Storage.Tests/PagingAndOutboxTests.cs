@@ -128,6 +128,34 @@ public sealed class PagingAndOutboxTests
     }
 
     [Fact]
+    public async Task Rejected_plan_does_not_starve_a_later_plan_with_the_same_time_and_content_id()
+    {
+        var path = TemporaryDatabasePath();
+        try
+        {
+            using var store = new SqliteChatOutboxStore(Connection(path));
+            var first = CreatePlan();
+            var later = CreatePlan(10);
+            Assert.Equal(ChatFanOutPlanStoreResult.Stored, await store.StoreAsync(first));
+            Assert.Equal(ChatFanOutPlanStoreResult.Stored, await store.StoreAsync(later));
+            var transport = new RecordingTransport { Offline = first.ConversationId };
+            using var dispatcher = new ChatOutboxDispatcher(store, transport, new FixedTimeProvider(first.SentAt.AddMinutes(1)));
+            Assert.Equal(new ChatOutboxDispatchResult(1, 0, 0), await dispatcher.DispatchAsync(1));
+            Assert.Equal(new ChatOutboxDispatchResult(1, 2, 1), await dispatcher.DispatchAsync(1));
+            Assert.All(transport.Sent, envelope => Assert.Equal(later.ConversationId, envelope.ConversationId));
+
+            transport.Offline = null;
+            Assert.Equal(new ChatOutboxDispatchResult(1, 2, 1), await dispatcher.DispatchAsync(1));
+            Assert.Equal(first.Envelopes[0].Envelope.MessageId, transport.Sent[2].MessageId);
+            Assert.Empty(await PendingAsync(store));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public async Task Sqlite_outbox_rejects_conflicting_logical_content_id()
     {
         var path = TemporaryDatabasePath();
@@ -156,9 +184,9 @@ public sealed class PagingAndOutboxTests
         }
     }
 
-    private static ChatFanOutPlan CreatePlan()
+    private static ChatFanOutPlan CreatePlan(int offset = 0)
     {
-        var conversation = new ConversationId(GuidFrom(100));
+        var conversation = new ConversationId(GuidFrom(100 + offset));
         var content = new ChatContentId(GuidFrom(101));
         var sender = new DeviceId(GuidFrom(102));
         var sentAt = new DateTimeOffset(2026, 9, 2, 12, 0, 0, TimeSpan.Zero);
@@ -167,12 +195,12 @@ public sealed class PagingAndOutboxTests
             content,
             new UserId(GuidFrom(103)),
             sender,
-            new MessageId(GuidFrom(104)),
+            new MessageId(GuidFrom(104 + offset)),
             sentAt,
             Enumerable.Repeat((byte)7, 32).ToArray(),
             [
-                new ChatEnvelopePlanItem(Envelope(conversation, sender, 105, 106, sentAt, 1), false),
-                new ChatEnvelopePlanItem(Envelope(conversation, sender, 107, 108, sentAt, 2), false),
+                new ChatEnvelopePlanItem(Envelope(conversation, sender, 105 + offset, 106, sentAt, 1), false),
+                new ChatEnvelopePlanItem(Envelope(conversation, sender, 107 + offset, 108, sentAt, 2), false),
             ]);
     }
 
@@ -215,10 +243,16 @@ public sealed class PagingAndOutboxTests
 
     private sealed class RecordingTransport : IChatTransport
     {
+        internal ConversationId? Offline { get; set; }
         internal List<EncryptedEnvelope> Sent { get; } = [];
         public ValueTask<PublicDevice?> GetDeviceAsync(DeviceId deviceId, CancellationToken cancellationToken = default) => ValueTask.FromResult<PublicDevice?>(null);
         public ValueTask<TransportSendStatus> SendAsync(EncryptedEnvelope envelope, CancellationToken cancellationToken = default)
         {
+            if (envelope.ConversationId == Offline)
+            {
+                throw new HttpRequestException("Synthetic offline failure.");
+            }
+
             Sent.Add(envelope);
             return ValueTask.FromResult(TransportSendStatus.Accepted);
         }

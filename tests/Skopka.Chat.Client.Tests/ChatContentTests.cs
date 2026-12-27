@@ -350,6 +350,110 @@ public sealed class ChatContentTests
     }
 
     [Fact]
+    public void Single_insert_matches_replay_order_and_rebuilds_on_conflicts_and_archive_changes()
+    {
+        var projection = new ChatConversationProjection(Conversation);
+        foreach (var i in new[] { 4, 2, 1, 5, 3 })
+        {
+            var previous = projection.SnapshotTimeline();
+            projection.Apply(Delivery(new ChatTextContent(Id(i), "synthetic"), AliceUser, AliceDevice, Now.AddSeconds(i % 2)));
+            var next = projection.SnapshotTimeline();
+            Assert.Equal(projection.Snapshot().Select(row => row.ContentId), next.Select(row => row.ContentId));
+            Assert.Equal(previous.Count + 1, next.Count);
+            Assert.All(previous, row => Assert.Same(row, next.Single(item => item.ContentId == row.ContentId)));
+        }
+
+        projection.Apply(Delivery(new ChatTextContent(Id(6), "next"), AliceUser, AliceDevice, Now));
+        projection.Apply(Delivery(new ChatTextContent(Id(6), "conflict"), AliceUser, AliceDevice, Now));
+        Assert.Equal(5, projection.SnapshotTimeline().Count);
+        projection.ApplyRestored(new RestoredChatContent(Conversation, BobUser, BobDevice, Now, new ChatTextContent(Id(7), "archive")));
+        var imported = projection.SnapshotTimeline();
+        Assert.All(imported, row => Assert.True(row.ContainsBackupHistory));
+        projection.Apply(Delivery(new ChatTextContent(Id(7), "verified"), BobUser, BobDevice, Now));
+        var verified = projection.SnapshotTimeline();
+        Assert.All(verified, row => Assert.False(row.ContainsBackupHistory));
+        Assert.Equal("verified", verified.OfType<ProjectedChatMessage>().Single(row => row.ContentId == Id(7)).Text);
+        Assert.All(imported, row => Assert.True(row.ContainsBackupHistory));
+    }
+
+    [Fact]
+    public void Large_snapshot_remains_stable_across_ordered_insertions_and_edits()
+    {
+        var projection = new ChatConversationProjection(Conversation);
+        for (var i = 1; i <= 4096; i++)
+        {
+            projection.Apply(Delivery(new ChatTextContent(Id(i), "synthetic"), AliceUser, AliceDevice, Now.AddSeconds(2 * i)));
+        }
+
+        var original = projection.SnapshotTimeline();
+        foreach (var i in new[] { 4097, 1, 2000 })
+        {
+            projection.Apply(Delivery(new ChatTextContent(Id(5000 + i), "insert"), BobUser, BobDevice, Now.AddSeconds(2 * i - 1)));
+            Assert.Equal(projection.Snapshot().Select(row => row.ContentId), projection.SnapshotTimeline().Select(row => row.ContentId));
+        }
+
+        projection.Apply(Delivery(new ChatEditContent(Id(10000), Id(2048), ChatEditField.Text, "changed"),
+            AliceUser, AliceDevice, Now.AddSeconds(10000)));
+        var updated = projection.SnapshotTimeline();
+        Assert.Equal(4096, original.Count);
+        Assert.Equal(4099, updated.Count);
+        Assert.Equal("synthetic", Assert.IsType<ProjectedChatMessage>(original[2047]).Text);
+        Assert.Equal("changed", Assert.IsType<ProjectedChatMessage>(updated[2049]).Text);
+        Assert.Same(original[^1], updated[^2]);
+    }
+
+    [Fact]
+    public void Single_edit_refreshes_only_the_original_row_and_retains_author_checks()
+    {
+        var projection = new ChatConversationProjection(Conversation);
+        projection.Apply(Delivery(new ChatTextContent(Id(1), "first"), AliceUser, AliceDevice, Now));
+        var first = projection.SnapshotTimeline();
+        projection.Apply(Delivery(new ChatEditContent(Id(3), Id(2), ChatEditField.Text, "early"),
+            AliceUser, AliceDevice, Now.AddSeconds(3)));
+        Assert.Same(first[0], Assert.Single(projection.SnapshotTimeline()));
+        projection.Apply(Delivery(new ChatTextContent(Id(2), "second"), AliceUser, AliceDevice, Now));
+        var original = projection.SnapshotTimeline();
+        projection.Apply(Delivery(new ChatEditContent(Id(4), Id(2), ChatEditField.Text, "later"),
+            AliceUser, AliceDevice, Now.AddSeconds(4)));
+        var edited = projection.SnapshotTimeline();
+        Assert.Same(original[0], edited[0]);
+        Assert.Equal("early", Assert.IsType<ProjectedChatMessage>(original[1]).Text);
+        Assert.Equal("later", Assert.IsType<ProjectedChatMessage>(edited[1]).Text);
+
+        projection.Apply(Delivery(new ChatEditContent(Id(5), Id(2), ChatEditField.Text, "unauthorized"),
+            BobUser, BobDevice, Now.AddSeconds(5)));
+        var final = projection.SnapshotTimeline();
+        Assert.Equal("later", Assert.IsType<ProjectedChatMessage>(final[1]).Text);
+        Assert.Same(first[0], final[0]);
+    }
+
+    [Fact]
+    public void Reaction_index_tracks_winning_removals_and_conflicts_without_changing_old_snapshots()
+    {
+        var projection = new ChatConversationProjection(Conversation);
+        for (var i = 1; i <= 500; i++)
+        {
+            projection.Apply(Delivery(new ChatTextContent(Id(i), "synthetic"), AliceUser, AliceDevice, Now.AddSeconds(i)));
+            projection.Apply(Delivery(new ChatReactionContent(Id(i + 500), Id(i), "x", ChatReactionOperation.Add),
+                BobUser, BobDevice, Now.AddSeconds(i + 1)));
+        }
+
+        var original = projection.SnapshotTimeline();
+        Assert.All(original, row => Assert.Single(row.Reactions));
+        projection.Apply(Delivery(new ChatReactionContent(Id(1100), Id(1), "x", ChatReactionOperation.Remove),
+            BobUser, BobDevice, Now.AddSeconds(3)));
+        Assert.Empty(projection.Snapshot()[0].Reactions);
+        var removed = projection.SnapshotTimeline();
+        Assert.Empty(removed[0].Reactions);
+        Assert.Same(original[1], removed[1]);
+        var conflict = Delivery(new ChatReactionContent(Id(1100), Id(2), "x", ChatReactionOperation.Remove),
+            BobUser, BobDevice, Now.AddSeconds(3));
+        Assert.Equal(ChatProjectionApplyResult.Conflict, projection.Apply(conflict));
+        Assert.All(projection.SnapshotTimeline(), row => Assert.Single(row.Reactions));
+        Assert.Single(original[0].Reactions);
+    }
+
+    [Fact]
     public void Projection_deduplicates_fan_out_and_excludes_conflicting_content_ids()
     {
         var projection = new ChatConversationProjection(Conversation);

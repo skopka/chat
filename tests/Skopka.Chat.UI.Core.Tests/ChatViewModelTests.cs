@@ -277,6 +277,31 @@ public sealed class ChatViewModelTests
     }
 
     [Fact]
+    public void Replayed_history_shares_one_projection_and_keeps_previous_snapshots_immutable()
+    {
+        var model = new ChatViewModel(ConversationId, CurrentUserId, new RecordingSender(CurrentUserId, CurrentDeviceId));
+        for (var i = 1000; i >= 1; i--)
+        {
+            model.Apply(IncomingText(i, "synthetic"));
+        }
+
+        var timeline = model.Timeline;
+        var messages = model.Messages;
+        Assert.Equal(1000, timeline.Count);
+        Assert.Same(timeline[0], messages[0]);
+        Assert.Equal(Id<ChatContentId>(6, 1), messages[0].ContentId);
+        Assert.Equal(ChatProjectionApplyResult.Duplicate, model.Apply(IncomingText(1, "synthetic")));
+        Assert.Same(timeline, model.Timeline);
+        model.BeginReply(messages[0].ContentId);
+        Assert.Equal(ChatProjectionApplyResult.Conflict, model.Apply(IncomingText(1, "different")));
+        Assert.Null(model.ReplyTargetItem);
+        Assert.Equal(999, model.Messages.Count);
+        Assert.Same(model.Timeline[0], model.Messages[0]);
+        Assert.Equal(1000, timeline.Count);
+        Assert.Equal(1000, messages.Count);
+    }
+
+    [Fact]
     public void Apply_rejects_other_conversation_and_duplicate_does_not_notify()
     {
         var model = new ChatViewModel(ConversationId, CurrentUserId, new RecordingSender(CurrentUserId, CurrentDeviceId));

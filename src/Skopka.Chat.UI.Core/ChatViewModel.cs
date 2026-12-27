@@ -15,8 +15,8 @@ public sealed class ChatViewModel
     private readonly ChatConversationProjection _projection;
     private readonly IChatContentSender _sender;
     private readonly Func<string, IReadOnlyCollection<ChatMention>>? _mentionResolver;
-    private IReadOnlyList<ProjectedChatMessage> _messages = Array.Empty<ProjectedChatMessage>();
-    private IReadOnlyList<IProjectedChatItem> _timeline = Array.Empty<IProjectedChatItem>();
+    private IReadOnlyList<ProjectedChatMessage>? _messages;
+    private IReadOnlyList<IProjectedChatItem>? _timeline;
     private string _draftText = string.Empty;
     private ChatContentId? _replyToContentId;
     private ChatContentId? _editTargetContentId;
@@ -67,19 +67,19 @@ public sealed class ChatViewModel
         {
             lock (_gate)
             {
-                return _messages;
+                return _messages ??= Array.AsReadOnly(Timeline.OfType<ProjectedChatMessage>().ToArray());
             }
         }
     }
 
-    /// <summary>Immutable text-and-attachment timeline in deterministic order.</summary>
+    /// <summary>Immutable text-and-attachment timeline in deterministic order, materialized on first read after a change.</summary>
     public IReadOnlyList<IProjectedChatItem> Timeline
     {
         get
         {
             lock (_gate)
             {
-                return _timeline;
+                return _timeline ??= _projection.SnapshotTimeline();
             }
         }
     }
@@ -657,8 +657,10 @@ public sealed class ChatViewModel
 
     private void RefreshItems()
     {
-        _messages = _projection.Snapshot();
-        _timeline = _projection.SnapshotTimeline();
+        // History replay can apply thousands of events before the first read. Keep reducing each
+        // event immediately, but sort and materialize one immutable snapshot only when observed.
+        _messages = null;
+        _timeline = null;
         if (_replyToContentId is not null && FindItem(_replyToContentId) is null)
         {
             _replyToContentId = null;
@@ -672,15 +674,29 @@ public sealed class ChatViewModel
         }
     }
 
-    private ProjectedChatMessage? FindMessage(ChatContentId? contentId) =>
-        contentId is null
-            ? null
-            : _messages.FirstOrDefault(item => item.ContentId == contentId.Value);
+    private ProjectedChatMessage? FindMessage(ChatContentId? contentId) => FindItem(contentId) as ProjectedChatMessage;
 
-    private IProjectedChatItem? FindItem(ChatContentId? contentId) =>
-        contentId is null
-            ? null
-            : _timeline.FirstOrDefault(item => item.ContentId == contentId.Value);
+    private IProjectedChatItem? FindItem(ChatContentId? contentId)
+    {
+        if (contentId is not { } id) return null;
+        // Check the newest rows first. Enumerate older history in one pass so tree-backed
+        // snapshots do not require a separate index traversal for every message.
+        var rows = Timeline;
+        var tail = Math.Max(0, rows.Count - 64);
+        for (var i = rows.Count - 1; i >= tail; i--)
+        {
+            var row = rows[i];
+            if (row.ContentId == id) return row;
+        }
+
+        if (tail == 0) return null;
+        foreach (var row in rows)
+        {
+            if (row.ContentId == id) return row;
+        }
+
+        return null;
+    }
 
     private bool CanSendDraftCore()
     {

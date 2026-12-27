@@ -48,40 +48,41 @@ internal sealed class FfmpegProcessRunner : IFfmpegProcessRunner
         }
 
         process.StandardInput.Close();
-        var stdout = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, CancellationToken.None);
-        var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null, CancellationToken.None);
+        using var output = process.StandardOutput;
+        using var error = process.StandardError;
         using var timeout = new CancellationTokenSource(invocation.Timeout);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         try
         {
+            var stdout = output.BaseStream.CopyToAsync(Stream.Null, linked.Token);
+            var stderr = error.BaseStream.CopyToAsync(Stream.Null, linked.Token);
             await process.WaitForExitAsync(linked.Token).ConfigureAwait(false);
+            await AwaitDrainsAsync(stdout, stderr, linked.Token).ConfigureAwait(false);
+            return process.ExitCode;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             TryKill(process);
-            await AwaitDrainsAsync(stdout, stderr).ConfigureAwait(false);
             throw new MediaPreparationException("Media processing timed out.");
         }
         catch (OperationCanceledException)
         {
             TryKill(process);
-            await AwaitDrainsAsync(stdout, stderr).ConfigureAwait(false);
             throw;
         }
-
-        await AwaitDrainsAsync(stdout, stderr).ConfigureAwait(false);
-        return process.ExitCode;
     }
 
-    private static async Task AwaitDrainsAsync(Task stdout, Task stderr)
+    internal static async Task AwaitDrainsAsync(Task stdout, Task stderr, CancellationToken cancellationToken)
     {
         try
         {
-            await Task.WhenAll(stdout, stderr).ConfigureAwait(false);
+            // A descendant can inherit the pipes and keep them open after the parent has exited.
+            await Task.WhenAll(stdout, stderr).WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (IOException)
         {
-            // The process may close redirected pipes while cancellation terminates its process tree.
+            // Ignore a closed pipe, but never turn cancellation into a successful preparation.
+            cancellationToken.ThrowIfCancellationRequested();
         }
     }
 

@@ -9,6 +9,7 @@ namespace Skopka.Chat.Client.Browser;
 public sealed class BrowserChatOutboxStore(BrowserVault vault) : IChatOutboxStore
 {
     private readonly BrowserVault _vault = vault ?? throw new ArgumentNullException(nameof(vault));
+    private long _pendingCursor;
 
     /// <inheritdoc />
     public async ValueTask<ChatFanOutPlan?> LoadAsync(ConversationId conversationId, ChatContentId contentId, CancellationToken cancellationToken = default)
@@ -46,13 +47,21 @@ public sealed class BrowserChatOutboxStore(BrowserVault vault) : IChatOutboxStor
     public async IAsyncEnumerable<ChatFanOutPlan> ReadPendingAsync(int maximumCount = 50, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         if (maximumCount is < 1 or > 100) { throw new ArgumentOutOfRangeException(nameof(maximumCount)); }
-        var rows = await _vault.PageAsync("plans", "pending", 0, 0, maximumCount, cancellationToken).ConfigureAwait(false);
+        var after = Interlocked.Read(ref _pendingCursor);
+        var rows = await _vault.PageAsync("plans", "pending", 0, after, maximumCount, cancellationToken).ConfigureAwait(false);
+        if (after != 0 && rows.Length == 0)
+        {
+            rows = await _vault.PageAsync("plans", "pending", 0, 0, maximumCount, cancellationToken).ConfigureAwait(false);
+        }
+
         foreach (var row in rows)
         {
             var stored = await _vault.ReadAsync("plans", row.Key, cancellationToken).ConfigureAwait(false);
             var plan = Decode(stored, row.Key);
             if (plan.CompletedAt is null) { yield return plan; }
         }
+
+        Interlocked.CompareExchange(ref _pendingCursor, rows.Length == maximumCount ? rows[^1].Sequence : 0, after);
     }
 
     /// <inheritdoc />

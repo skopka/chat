@@ -14,6 +14,7 @@ public sealed class BrowserChatSession : IAsyncDisposable
     private readonly ChatSyncCoordinator _sync;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
+    private long _resumeAfterJob;
     private bool _disposed;
 
     /// <summary>Composes existing shared engine services with browser stores. Authentication and key trust remain host-owned.</summary>
@@ -82,6 +83,8 @@ public sealed class BrowserChatSession : IAsyncDisposable
     }
 
     /// <summary>Retries a bounded batch of queued jobs; completed jobs are removed only after durable local echo.</summary>
+    /// <remarks>After an incomplete send, the next pass in this session resumes after that job and wraps at the end.
+    /// A later job can finish first. A new session starts at the oldest pending job.</remarks>
     /// <returns>Number of logical jobs completed. Network failures leave their original IDs, content and plans queued.</returns>
     public async ValueTask<int> DispatchAsync(int maximumCount = 20, CancellationToken cancellationToken = default)
     {
@@ -92,7 +95,13 @@ public sealed class BrowserChatSession : IAsyncDisposable
         try
         {
             await using var lease = await _vault.AcquireAsync("delivery", linked.Token).ConfigureAwait(false);
-            var rows = await _vault.PageAsync("jobs", null, 0, 0, maximumCount, linked.Token).ConfigureAwait(false);
+            var rows = await _vault.PageAsync("jobs", null, 0, _resumeAfterJob, maximumCount, linked.Token).ConfigureAwait(false);
+            if (_resumeAfterJob != 0 && rows.Length == 0)
+            {
+                rows = await _vault.PageAsync("jobs", null, 0, 0, maximumCount, linked.Token).ConfigureAwait(false);
+            }
+
+            _resumeAfterJob = 0;
             var completed = 0;
             foreach (var row in rows)
             {
@@ -106,7 +115,12 @@ public sealed class BrowserChatSession : IAsyncDisposable
                     if (record.User != _device.UserId.Value || record.Device != _device.DeviceId.Value || record.Content != content.ContentId.Value ||
                         JobKey(conversationId, content.ContentId) != row.Key) { throw new BrowserStorageException("corrupt"); }
                     var result = await _sender.SendAsync(conversationId, content, linked.Token).ConfigureAwait(false);
-                    if (!result.Succeeded) { break; }
+                    if (!result.Succeeded)
+                    {
+                        // Stop this network attempt, but let later jobs make progress on the next pass.
+                        _resumeAfterJob = row.Sequence;
+                        break;
+                    }
                     await _sync.CommitLocalEchoAsync(result.LocalEcho ?? throw new BrowserStorageException("corrupt"), linked.Token).ConfigureAwait(false);
                     await _vault.RemoveAsync("jobs", row.Key, stored.Revision, linked.Token).ConfigureAwait(false);
                     completed++;

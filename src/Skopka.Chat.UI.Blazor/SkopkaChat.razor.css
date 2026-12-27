@@ -1,52 +1,80 @@
 .skopka-chat {
-    --skopka-chat-background: #f4f6f8;
-    --skopka-chat-surface: #ffffff;
-    --skopka-chat-own-surface: #d9fdd3;
-    --skopka-chat-text: #17212b;
-    --skopka-chat-muted: #64748b;
-    --skopka-chat-accent: #2563eb;
-    --skopka-chat-border: #dbe2ea;
-    --skopka-chat-danger: #b42318;
-    --skopka-chat-radius: 0.9rem;
-    --skopka-chat-font: system-ui, sans-serif;
-    --skopka-chat-max-width: 52rem;
-    display: grid;
-    grid-template-rows: minmax(12rem, 1fr) auto;
-    width: min(100%, var(--skopka-chat-max-width));
-    min-height: 24rem;
+    display: flex;
+    flex-direction: column;
+    width: min(100%, var(--skopka-chat-max-width, 52rem));
+    box-sizing: border-box;
+    container-type: inline-size;
+    min-width: 0;
+    min-height: min(24rem, 75dvh);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
     overflow: hidden;
-    color: var(--skopka-chat-text);
-    background: var(--skopka-chat-background);
-    border: 1px solid var(--skopka-chat-border);
-    border-radius: var(--skopka-chat-radius);
-    font-family: var(--skopka-chat-font);
+    color: var(--skopka-chat-text, #17212b);
+    background: var(--skopka-chat-background, #f4f6f8);
+    border: 1px solid var(--skopka-chat-border, #dbe2ea);
+    border-radius: var(--skopka-chat-radius, 0.9rem);
+    font-family: var(--skopka-chat-font, system-ui, sans-serif);
 }
 
 .skopka-chat__timeline {
+    flex: 1 1 auto;
+    min-height: 6rem;
+    max-height: 70dvh;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    scrollbar-gutter: stable;
+    scroll-behavior: auto;
+}
+
+.skopka-chat__timeline:focus-visible {
+    outline: 2px solid var(--skopka-chat-accent, #2563eb);
+    outline-offset: -2px;
+}
+
+skopka-chat-feed {
+    box-sizing: border-box;
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 0.75rem;
-    overflow-y: auto;
+    min-height: 100%;
     padding: 1rem;
+}
+
+skopka-chat-feed:defined {
+    overflow-anchor: none;
+}
+
+.skopka-chat__backup-warning {
+    color: var(--skopka-chat-text, #17212b);
+    background: var(--skopka-chat-surface, #ffffff);
+    border-bottom: 1px solid var(--skopka-chat-border, #dbe2ea);
+    font-size: 0.875rem;
+    margin: 0;
+    padding: 0.75rem 1rem;
 }
 
 .skopka-chat__empty {
     margin: auto;
-    color: var(--skopka-chat-muted);
+    color: var(--skopka-chat-muted, #485b70);
 }
 
 ::deep .skopka-chat-message {
     align-self: flex-start;
-    width: min(82%, 38rem);
+    box-sizing: border-box;
+    width: fit-content;
+    max-width: min(88%, 38rem);
+    min-width: 0;
+    box-shadow: 0 1px 2px rgb(22 39 61 / 5%);
     padding: 0.75rem;
-    background: var(--skopka-chat-surface);
-    border: 1px solid var(--skopka-chat-border);
-    border-radius: var(--skopka-chat-radius);
+    background: var(--skopka-chat-surface, #ffffff);
+    border: 1px solid var(--skopka-chat-border, #dbe2ea);
+    border-radius: var(--skopka-chat-radius, 0.9rem);
 }
 
 ::deep .skopka-chat-message--own {
     align-self: flex-end;
-    background: var(--skopka-chat-own-surface);
+    background: var(--skopka-chat-own-surface, #d9fdd3);
 }
 
 ::deep .skopka-chat-message__header,
@@ -61,7 +89,8 @@
 
 ::deep .skopka-chat-message__header {
     justify-content: space-between;
-    color: var(--skopka-chat-muted);
+    column-gap: 1.5rem;
+    color: var(--skopka-chat-muted, #485b70);
     font-size: 0.75rem;
 }
 
@@ -71,6 +100,8 @@
 
 ::deep .skopka-chat-message__time {
     display: inline-flex;
+    flex-wrap: wrap;
+    font-variant-numeric: tabular-nums;
     gap: 0.35rem;
 }
 
@@ -80,7 +111,7 @@
 
 ::deep .skopka-chat-message__forwarded,
 ::deep .skopka-chat-message__reply-label {
-    color: var(--skopka-chat-muted);
+    color: var(--skopka-chat-muted, #485b70);
     font-size: 0.75rem;
 }
 
@@ -90,7 +121,7 @@
     margin-top: 0.5rem;
     padding-left: 0.55rem;
     overflow: hidden;
-    border-left: 0.2rem solid var(--skopka-chat-accent);
+    border-left: 0.2rem solid var(--skopka-chat-accent, #2563eb);
 }
 
 ::deep .skopka-chat-message__reply-text {
@@ -100,9 +131,10 @@
 }
 
 ::deep .skopka-chat-message__text {
-    margin: 0.5rem 0;
+    margin: 0.375rem 0 0;
     overflow-wrap: anywhere;
     white-space: pre-wrap;
+    unicode-bidi: plaintext;
 }
 
 ::deep .skopka-chat-attachment__file {
@@ -111,8 +143,8 @@
     gap: 0.65rem;
     margin-top: 0.65rem;
     padding: 0.65rem;
-    background: color-mix(in srgb, var(--skopka-chat-surface), transparent 28%);
-    border: 1px solid var(--skopka-chat-border);
+    background: color-mix(in srgb, var(--skopka-chat-surface, #ffffff), transparent 28%);
+    border: 1px solid var(--skopka-chat-border, #dbe2ea);
     border-radius: 0.7rem;
 }
 
@@ -134,23 +166,26 @@
 }
 
 ::deep .skopka-chat-attachment__metadata span {
-    color: var(--skopka-chat-muted);
+    color: var(--skopka-chat-muted, #485b70);
     font-size: 0.75rem;
 }
 
 ::deep .skopka-chat-message__reaction,
 ::deep .skopka-chat-message__action,
 ::deep .skopka-chat-composer__cancel {
-    padding: 0.2rem 0.45rem;
+    min-height: 2rem;
+    font: inherit;
+    font-size: 0.82rem;
+    padding: 0.25rem 0.55rem;
     color: inherit;
     background: transparent;
-    border: 1px solid var(--skopka-chat-border);
+    border: 1px solid var(--skopka-chat-border, #dbe2ea);
     border-radius: 999px;
     cursor: pointer;
 }
 
 ::deep .skopka-chat-message__reaction--active {
-    color: var(--skopka-chat-accent);
+    color: var(--skopka-chat-accent, #2563eb);
     border-color: currentColor;
 }
 
@@ -164,9 +199,10 @@
 }
 
 ::deep .skopka-chat-composer {
+    flex: none;
     padding: 0.75rem;
-    background: var(--skopka-chat-surface);
-    border-top: 1px solid var(--skopka-chat-border);
+    background: var(--skopka-chat-surface, #ffffff);
+    border-top: 1px solid var(--skopka-chat-border, #dbe2ea);
 }
 
 ::deep .skopka-chat-composer__reply {
@@ -176,7 +212,12 @@
     gap: 0.75rem;
     margin-bottom: 0.5rem;
     padding-left: 0.55rem;
-    border-left: 0.2rem solid var(--skopka-chat-accent);
+    border-left: 0.2rem solid var(--skopka-chat-accent, #2563eb);
+}
+
+::deep .skopka-chat-composer__cancel {
+    flex: none;
+    max-width: 45%;
 }
 
 ::deep .skopka-chat-composer__reply > div {
@@ -192,8 +233,8 @@
 
 ::deep .skopka-chat-composer__row {
     display: flex;
-    align-items: flex-end;
-    gap: 0.65rem;
+    align-items: center;
+    gap: 0.5rem;
 }
 
 ::deep .skopka-chat-composer__attachments {
@@ -202,43 +243,51 @@
     gap: 0.75rem;
     flex-wrap: wrap;
     margin-top: 0.6rem;
-    color: var(--skopka-chat-muted);
+    color: var(--skopka-chat-muted, #485b70);
     font-size: 0.82rem;
 }
 
 ::deep .skopka-chat-composer__file-picker,
 ::deep .skopka-chat-composer__file-mode {
+    max-width: 100%;
+    flex-wrap: wrap;
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
 }
 
 ::deep .skopka-chat-composer__file-picker input[type="file"] {
-    max-width: 14rem;
+    min-width: 0;
+    max-width: min(100%, 14rem);
 }
 
 ::deep .skopka-chat-composer__media-progress {
-    color: var(--skopka-chat-accent);
+    color: var(--skopka-chat-accent, #2563eb);
 }
 
 ::deep .skopka-chat-composer__input {
+    box-sizing: border-box;
+    min-width: 0;
+    field-sizing: content;
     flex: 1;
     min-height: 2.75rem;
     max-height: 10rem;
     resize: vertical;
     padding: 0.65rem;
     color: inherit;
-    background: var(--skopka-chat-background);
-    border: 1px solid var(--skopka-chat-border);
+    background: var(--skopka-chat-background, #f4f6f8);
+    border: 1px solid var(--skopka-chat-border, #dbe2ea);
     border-radius: 0.7rem;
     font: inherit;
 }
 
 ::deep .skopka-chat-composer__send {
+    max-width: 45%;
+    overflow-wrap: anywhere;
     min-height: 2.75rem;
     padding: 0.55rem 1rem;
     color: #ffffff;
-    background: var(--skopka-chat-accent);
+    background: var(--skopka-chat-accent, #2563eb);
     border: 0;
     border-radius: 0.7rem;
     cursor: pointer;
@@ -253,30 +302,49 @@
 
 ::deep button:focus-visible,
 ::deep textarea:focus-visible {
-    outline: 0.18rem solid color-mix(in srgb, var(--skopka-chat-accent), transparent 35%);
+    outline: 0.18rem solid color-mix(in srgb, var(--skopka-chat-accent, #2563eb), transparent 35%);
     outline-offset: 0.12rem;
 }
 
 ::deep .skopka-chat-composer__error {
     margin: 0 0 0.5rem;
-    color: var(--skopka-chat-danger);
+    color: var(--skopka-chat-danger, #b42318);
     font-size: 0.85rem;
 }
 
-@media (max-width: 40rem) {
-    ::deep .skopka-chat-message {
-        width: 92%;
-    }
+::deep .skopka-chat-message__action:hover:not(:disabled),
+::deep .skopka-chat-composer__cancel:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--skopka-chat-accent, #2563eb) 8%, transparent);
+    border-color: var(--skopka-chat-accent, #2563eb);
+}
 
-    ::deep .skopka-chat-composer__row {
-        align-items: stretch;
-        flex-direction: column;
+::deep .skopka-chat-composer__send:hover:not(:disabled) {
+    filter: brightness(0.9);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    ::deep button {
+        transition: background-color 120ms ease-out, border-color 120ms ease-out, filter 120ms ease-out;
     }
 }
 
-@media (prefers-reduced-motion: reduce) {
-    .skopka-chat,
-    ::deep * {
-        scroll-behavior: auto;
+@container (max-width: 32rem) {
+    skopka-chat-feed,
+    ::deep .skopka-chat-composer {
+        padding: 0.625rem;
+    }
+
+    ::deep .skopka-chat-message {
+        max-width: 96%;
+        padding: 0.625rem;
+    }
+
+    ::deep .skopka-chat-composer__send {
+        padding-inline: 0.625rem;
+    }
+
+    ::deep .skopka-chat-message__action,
+    ::deep .skopka-chat-composer__cancel {
+        min-height: 2.25rem;
     }
 }

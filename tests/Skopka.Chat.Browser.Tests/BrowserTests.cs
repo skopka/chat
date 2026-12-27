@@ -37,6 +37,7 @@ public sealed class BrowserTests(IJSRuntime js, Uri origin)
                 "trusted-vault" => await TrustedVaultAsync(crypto),
                 "event-race" => await ConcurrentEventAsync(crypto),
                 "partial" => await PartialAsync(crypto, false),
+                "fair-retry" => await FairRetryAsync(crypto),
                 "retry" => await PartialAsync(crypto, true),
                 "race-retry" => await PartialAsync(crypto, true, true),
                 "no-ack" => await NoAckAsync(crypto),
@@ -301,6 +302,34 @@ public sealed class BrowserTests(IJSRuntime js, Uri origin)
         return "ok:" + await new BrowserChatEventStore(vault).StoreAsync(delivery);
     }
 
+    private async Task<string> FairRetryAsync(BrowserChatCryptography crypto)
+    {
+        await using var vault = await OpenAsync("browser-tests");
+        var keys = new BrowserDeviceIdentityStore(vault);
+        var identity = (await new PersistentDeviceIdentityService(keys, keys, Clock, crypto).LoadAsync(vault.Scope)).Metadata!.PublicDevice!;
+        var peer = await new DeviceIdentityService(new InMemoryDeviceKeyStore(), crypto)
+            .CreateAsync(UserId.New(), DeviceId.New(), Now);
+        var transport = new TestTransport([identity, peer]) { FailAfter = 0 };
+        await using var session = new BrowserChatSession(vault, identity, crypto, transport, transport, new ChatConversationProjectionRegistry(), Clock);
+        var first = new ChatTextContent(ChatContentId.New(), "synthetic earlier");
+        var second = new ChatTextContent(ChatContentId.New(), "synthetic later");
+        var other = ConversationId.New();
+        await session.QueueAsync(Conversation, first);
+        await session.QueueAsync(other, second);
+        Check(await session.DispatchAsync(1) == 0);
+        Check(await session.DispatchAsync(1) == 0);
+        var pending = new List<ChatContentId>();
+        for (var index = 0; index < 3; index++)
+        {
+            await foreach (var plan in session.Outbox.ReadPendingAsync(1)) { pending.Add(plan.ContentId); }
+        }
+        Check(pending.SequenceEqual([first.ContentId, second.ContentId, first.ContentId]));
+        transport.FailAfter = int.MaxValue;
+        Check(await session.DispatchAsync(1) == 1 && await session.DispatchAsync(1) == 1);
+        Check(await session.DispatchAsync(1) == 0);
+        return "ok";
+    }
+
     private async Task<string> PartialAsync(BrowserChatCryptography crypto, bool retry, bool competing = false)
     {
         await using var vault = await OpenAsync("browser-tests");
@@ -428,7 +457,7 @@ public sealed class BrowserTests(IJSRuntime js, Uri origin)
     private sealed class TestTransport(IReadOnlyList<PublicDevice> devices) : IChatTransport, IRecipientDeviceDirectory
     {
         public List<EncryptedEnvelope> Submitted { get; } = [];
-        public int FailAfter { get; init; } = int.MaxValue;
+        public int FailAfter { get; set; } = int.MaxValue;
         public IReadOnlyList<TransportDelivery> Pending { get; init; } = [];
         public int Acknowledged { get; private set; }
         public ValueTask<PublicDevice?> GetDeviceAsync(DeviceId deviceId, CancellationToken cancellationToken = default) => ValueTask.FromResult(devices.SingleOrDefault(device => device.DeviceId == deviceId));

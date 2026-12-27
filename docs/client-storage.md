@@ -62,6 +62,12 @@ var timeline = projections.GetOrCreate(conversationId).SnapshotTimeline();
 
 ## Durable multi-device outbox
 
+Starting with 0.22.0, keep the built-in SQLite or browser store alive for the session.
+Consuming a full pending batch advances an in-memory cursor. The next read continues past that batch and wraps
+at the end, so a group of undeliverable plans cannot permanently occupy every retry slot in a fixed backlog.
+Opening a new store starts at the beginning. Keep scheduling bounded passes while work remains.
+Pending plans retain their original recipients, identifiers and ciphertext. No schema migration is required.
+
 `ChatMultiDeviceSender` creates the complete fan-out plan once, then asks `IChatFanOutPlanStore` to commit it before sending any envelope. Use `SqliteChatOutboxStore` as that plan store in a durable application. Each recipient row contains the exact protocol-v1 envelope and an accepted flag; a retry never re-encrypts, changes a nonce or replaces a `MessageId`. `ChatOutboxDispatcher` resumes pending logical sends on startup/foreground and removes completed plans according to the store policy.
 
 ```csharp

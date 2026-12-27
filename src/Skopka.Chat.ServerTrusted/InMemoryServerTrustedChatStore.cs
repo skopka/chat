@@ -290,6 +290,7 @@ public sealed class InMemoryServerTrustedChatStore : IServerTrustedChatStore
             conversation.LastActivityAt = request.CreatedAt;
             conversation.Idempotency.Add(key, message.Id);
             _messages.Add(message.Id, message);
+            conversation.Messages.Add(message);
             var view = View(message);
             _events.Add(ServerTrustedChatEventFactory.MessageCreated(request.EventId, view));
             return Result(TrustedStoreOutcome.Applied, view);
@@ -410,12 +411,30 @@ public sealed class InMemoryServerTrustedChatStore : IServerTrustedChatStore
         ArgumentNullException.ThrowIfNull(query);
         lock (_gate)
         {
-            var source = _messages.Values.Where(item => item.ConversationId == id && item.Sequence >= query.MinSequence);
-            IReadOnlyList<TrustedMessage> result = query.ChangedSinceRevision is { } since
-                ? source.Where(item => item.ChangeRevision > since).OrderBy(static item => item.ChangeRevision).Take(query.Limit).Select(View).ToArray()
-                : source.Where(item => item.Sequence < (query.BeforeSequence ?? long.MaxValue))
-                    .OrderByDescending(static item => item.Sequence).Take(query.Limit).OrderBy(static item => item.Sequence).Select(View).ToArray();
-            return ValueTask.FromResult(result);
+            if (query.Limit <= 0 || !_conversations.TryGetValue(id, out var conversation))
+            {
+                return ValueTask.FromResult<IReadOnlyList<TrustedMessage>>([]);
+            }
+
+            var messages = conversation.Messages;
+            if (query.ChangedSinceRevision is { } since)
+            {
+                return ValueTask.FromResult<IReadOnlyList<TrustedMessage>>(messages
+                    .Where(item => item.Sequence >= query.MinSequence && item.ChangeRevision > since)
+                    .OrderBy(static item => item.ChangeRevision).Take(query.Limit).Select(View).ToArray());
+            }
+
+            // Sequence starts at one, and deletion leaves a tombstone in the same slot.
+            var end = (int)Math.Clamp(query.BeforeSequence ?? long.MaxValue, 1, (long)messages.Count + 1) - 1;
+            var first = (int)Math.Clamp(query.MinSequence, 1, (long)end + 1) - 1;
+            var size = Math.Min(query.Limit, end - first);
+            var result = new TrustedMessage[size];
+            for (var i = 0; i < size; i++)
+            {
+                result[i] = View(messages[end - size + i]);
+            }
+
+            return ValueTask.FromResult<IReadOnlyList<TrustedMessage>>(result);
         }
     }
 
@@ -815,6 +834,7 @@ public sealed class InMemoryServerTrustedChatStore : IServerTrustedChatStore
         public DateTimeOffset? ClosedAt { get; set; }
         public DateTimeOffset LastActivityAt { get; set; } = createdAt;
         public long LastSequence { get; set; }
+        public List<Message> Messages { get; } = [];
         public long ChangeRevision { get; set; }
         public List<Participant> Participants { get; } = [];
         public Dictionary<(Guid Author, Guid ClientId), TrustedMessageId> Idempotency { get; } = [];

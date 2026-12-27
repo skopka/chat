@@ -1,4 +1,5 @@
-// Skopka.Chat.ServerTrusted.Blazor: document visibility only. No message content crosses this module.
+// Scrolling is optional and must never prevent document visibility tracking.
+import('./chatTimeline.js').catch(() => { });
 
 export function isVisible() {
     return document.visibilityState === 'visible';

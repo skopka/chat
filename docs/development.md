@@ -196,3 +196,114 @@ Use [docs/browser.md](browser.md) for the standalone WebAssembly sample and
 `node eng/browser/run-gate.mjs` for real Chromium/Firefox, native interoperability,
 protected IndexedDB/crash/retry and cookie BFF tests. Browser package consumption
 is a separate gate because Client.Browser targets net10.0-browser, not native net10.0.
+
+After the Release build, use the same Playwright installation to run
+`node eng/browser/server-trusted-tests.mjs`. It starts the in-memory sample on loopback port 5217
+and checks live replies, draft references, file selection, narrow layouts, following new messages, reloading a full history,
+prepending older messages and the observer view in Chromium and Firefox.
+
+## Timeline load test
+
+Use the browser gate's Playwright installation. From the repository root publish the two synthetic
+fixtures to a fresh directory, then run them sequentially on loopback ports 5288 and 5289.
+
+```powershell
+dotnet publish tests/TimelineLoad/Client -c Release -o artifacts/timeline/local/Client -p:PublishTrimmed=false -p:BlazorEnableCompression=false -p:RestoreConfigFile="$PWD/NuGet.Config"
+dotnet publish tests/TimelineLoad/Server -c Release -o artifacts/timeline/local/Server -p:PublishTrimmed=false -p:BlazorEnableCompression=false -p:RestoreConfigFile="$PWD/NuGet.Config"
+node eng/browser/timeline-load.mjs local Client 5000 3
+node eng/browser/timeline-load.mjs local Server 5000 3
+node eng/browser/timeline-load.mjs local Server 5000 3 sessions
+node eng/browser/timeline-load.mjs local Client 1000 1 checks
+node eng/browser/timeline-load.mjs local Server 1000 1 checks
+node eng/browser/timeline-load.mjs local Client 1000 1 interaction
+node eng/browser/timeline-load.mjs local Server 1000 1 interaction
+node eng/browser/timeline-load.mjs local Client 10000 3 reactions
+dotnet artifacts/timeline/local/Server/LoadServer.dll --Rows 10000 --MeasureModel true
+node eng/browser/timeline-load.mjs local Client 5000 1 cycles
+node eng/browser/timeline-load.mjs local Server 5000 1 cycles
+node eng/browser/timeline-load.mjs local Client 10000 1 soak
+node eng/browser/timeline-load.mjs local Client 500 1 fallback
+node eng/browser/timeline-load.mjs local Server 500 1 fallback
+```
+
+For larger histories, the following PowerShell examples use one synthetic attachment per four
+messages. The browser scenarios measure rendered metadata and captions. The separate in-memory
+server model scenario uploads actual synthetic bytes, sends the messages, authorizes a second
+participant to download the files and verifies every byte. It also checks the loaded page order,
+attachment counts and previous snapshot after 100 sends. The file set includes small text files
+and a 256 KiB payload every thousandth message. No file is written to disk.
+
+```powershell
+dotnet artifacts/timeline/local/Server/LoadServer.dll --Rows 100000 --FileRoundTrips true --MeasureModel true
+$env:CHAT_LOAD_ATTACHMENTS='1'
+node eng/browser/timeline-load.mjs local Client 50000 2
+node eng/browser/timeline-load.mjs local Client 100000 2
+node eng/browser/timeline-load.mjs local Server 100000 1
+node eng/browser/timeline-load.mjs local Client 100000 1 keyboard
+node eng/browser/timeline-load.mjs local Client 100000 1 switch
+$env:CHAT_LOAD_WIDTH='360'
+$env:CHAT_LOAD_BROWSER='firefox'
+node eng/browser/timeline-load.mjs local Client 100000 1
+$env:CHAT_LOAD_WIDTH='1200'
+$env:CHAT_LOAD_BROWSER='chromium'
+$env:CHAT_LOAD_LIVE='1'
+$env:CHAT_LOAD_SECONDS='1800'
+node eng/browser/timeline-load.mjs local Client 100000 1 soak
+Remove-Item Env:CHAT_LOAD_ATTACHMENTS,Env:CHAT_LOAD_WIDTH,Env:CHAT_LOAD_BROWSER,Env:CHAT_LOAD_LIVE,Env:CHAT_LOAD_SECONDS
+```
+
+The client feeds synthetic events directly into the WebAssembly presentation model. The server
+uses an in-memory engine with a synthetic participant and no external database. Client load time
+starts after WASM startup. Server load time covers paging after the first 100 rows. Both finish
+after two animation frames. Use the same computer, browser, viewport and publication settings
+for comparisons. Each JSON line describes one fresh browser and fixture. Set `CHAT_LOAD_BROWSER=firefox`
+for Firefox. Chromium also reports DOM counters, JS heap and, on Windows, renderer working sets
+after requesting JS garbage collection. Working sets include shared pages.
+
+The scroll runs measure animation frame callbacks during 3.2 seconds of scripted movement, then
+repeat with six sends. Frame intervals and draft-clear latencies are in milliseconds. These are
+browser main-thread measurements, not display hardware or network delivery timings. The optional
+`keyboard` scenario exercises Tab and Shift+Tab across more than one window of rows. The Chromium
+client `switch` scenario alternates ten times between half and full history size in the same page,
+sampling after forced collections. A weak reference checks that the previous view model has been
+released. Set `CHAT_LOAD_WIDTH` to 320–2560 CSS pixels (default 1200).
+The history size range is 100–100000. Use at least 500 rows for keyboard navigation or switching.
+The full-rendering `fallback` test is limited to 10000 rows. The optional `checks` scenario exercises
+anchors, jumps and keyboard access. The `interaction` scenario uses
+wheel input, checks the same row at 360 and 1200 CSS pixels and saves screenshots under the
+publication tag's `screens` directory. On the client it also checks a reaction, an edit with
+a reply and both single and burst arrivals across the 192-row threshold. For the scroll runs,
+`shifts` counts changes to the first mounted index and `lost` counts sampled anchors removed
+on such frames. The harness reports p95, p99 and counts of intervals above 25, 33⅓ and 50 ms.
+`reactions` times 30 distinct client actions, each from programmatic click to the first frame
+callback observing the selected state. The controls may be outside the visible viewport.
+
+`--MeasureModel true` runs the in-memory server fixture without opening a browser or listening
+on a port. It measures paging after the first page, then 100 sequential sends, and checks
+snapshot stability and sequence order. Byte counts are process-wide cumulative managed allocations
+during each phase, including the test engine and scopes. They do not measure retained memory.
+
+The `sessions` scenario opens eight
+circuits for the same synthetic user on the newest page, sends eight messages per circuit and waits for
+all 64 unique messages on every page. This is a local concurrency check, not a production capacity estimate.
+In Chromium, `cycles` makes five scrollbar jumps per pass. It samples memory every five passes
+through pass 100, every 25 passes after that and at the end. On Windows, `privateMiB` reports
+the sum of renderer private bytes. `added` counts DOM insertions including moves, while
+`createdRows` counts previously unseen article elements added to the feed after initial load.
+The observer uses a weak set so the measurement does not keep removed rows alive.
+The WebAssembly fixture also requests managed garbage collection and reports the estimated live managed heap
+and the size of WebAssembly linear memory buffers. These values overlap and must not be added together.
+Set `CHAT_LOAD_CYCLES` to a multiple of five from 5 through 1000 to change the default of 15 passes.
+For example, 500 passes give 2500 jumps. The separate Chromium `soak` test scrolls continuously
+for two minutes by default at 16,000 CSS pixels per second and reverses at the ends. Set
+`CHAT_LOAD_SECONDS` to 60–10800 for a different duration. Set `CHAT_LOAD_LIVE=1` to send
+one local message every five seconds during this scenario. To stress the local send path, set
+`CHAT_LOAD_INTERVAL_MS` to 100–5000 (default 5000). For example, 60 seconds with a 125 ms
+interval gives 480 sends. The client also reports cumulative managed allocations across
+the movement, separate from the retained heap after collection. Per-minute frame statistics are
+computed after the last measured frame. The test does not request garbage collection during
+movement. On Windows a separate PowerShell process samples the renderer
+working set and private bytes once a second. Compare the distribution during scrolling with the
+values immediately after scrolling and again after collection. Browser working sets can retain
+allocator pages even with stable live object counts.
+Use `fallback` to check that the entire loaded list renders when the timeline module is unavailable.

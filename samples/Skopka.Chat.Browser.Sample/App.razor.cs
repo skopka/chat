@@ -97,8 +97,17 @@ public partial class App
         var peer = _account!.UserId.Value == Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
             ? Guid.Parse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb") : Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
         var conversation = await _api!.GetOrCreatePersonalConversationAsync(new UserId(peer));
-        _chat = new ChatViewModel(conversation.ConversationId, _account.UserId, new DisabledDefaultSender());
         _pager?.Dispose();
+        _pager = null;
+        if (_chat is not null)
+        {
+            // Let Blazor release the previous component tree before replaying another history.
+            _chat = null;
+            StateHasChanged();
+            await Task.Yield();
+        }
+
+        _chat = new ChatViewModel(conversation.ConversationId, _account.UserId, new DisabledDefaultSender());
         _pager = new ChatHistoryPager(_session!.Events, new Applier(this), conversation.ConversationId);
         await _pager.LoadInitialAsync();
         _status = "Conversation opened. The other account must enroll a device before receiving messages.";
@@ -110,8 +119,10 @@ public partial class App
         await _session!.QueueAsync(_chat!.ConversationId, content);
         _draft = ""; // Only after durable insertion; retry keeps the stored content ID.
         _status = "Message saved locally. Waiting for delivery.";
-        var completed = await _session.DispatchAsync();
-        _status = completed > 0 ? "Queued messages delivered." : "Saved locally; retry when the network and recipient are available.";
+        await _session.DispatchAsync();
+        _status = _chat.Timeline.Any(item => item.ContentId == content.ContentId)
+            ? "Message sent."
+            : "Saved locally. Retry when the network and recipient are available.";
     });
     private Task SynchronizeAsync() => GuardAsync(async () =>
     {

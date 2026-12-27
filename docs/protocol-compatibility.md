@@ -1,5 +1,13 @@
 # Protocol and package compatibility
 
+## 0.22.0
+
+Lazy client snapshots with structural sharing, the active-reaction lookup and Blazor windowing are local rendering changes.
+Serve the updated static assets and use logical content IDs for actions on recycled cards.
+Pending SQLite and browser outbox reads can continue beyond a full batch within a session.
+Use the local echo for the corresponding content ID to identify a completed message.
+Event ordering, conflict handling, sender checks, wire bytes, persisted data and acknowledgement rules are unchanged.
+
 ## 0.21.1
 
 The Blazor and browser packages require the ASP.NET Core Components 10.0.16 servicing release. Protocol, encryption and storage formats are unchanged.

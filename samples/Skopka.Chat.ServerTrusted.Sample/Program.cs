@@ -170,7 +170,7 @@ namespace Skopka.Chat.ServerTrusted.Sample
                 await chat.SendAsync(SampleUsers.Teacher.Id, conversation.Id, new TrustedSendRequest
                 {
                     ClientMessageId = Guid.Parse("b0000000-0000-0000-0000-000000000001"),
-                    Text = "Здравствуйте! Это синтетическое сообщение sample-хоста.",
+                    Text = "Здравствуйте! Как продвигается урок? Если нужна помощь, выберите номер задачи и напишите, где возник вопрос.",
                 });
             }
 

@@ -847,10 +847,15 @@ public sealed class ServerTrustedChatService
     private static async ValueTask<byte[]?> ReadBoundedAsync(Stream content, long maximum, CancellationToken cancellationToken)
     {
         using var buffer = new MemoryStream();
-        var chunk = new byte[81920];
+        // Avoid allocating an 80 KiB transfer buffer for every small upload. Retain
+        // the larger read size for streaming files, including non-seekable inputs.
+        const int initial = 4096;
+        const int streaming = 81920;
+        var chunk = new byte[Math.Min(initial, maximum + 1)];
         while (true)
         {
-            var read = await content.ReadAsync(chunk, cancellationToken).ConfigureAwait(false);
+            var remaining = maximum - buffer.Length;
+            var read = await content.ReadAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, remaining + 1)), cancellationToken).ConfigureAwait(false);
             if (read == 0)
             {
                 return buffer.ToArray();
@@ -862,6 +867,10 @@ public sealed class ServerTrustedChatService
             }
 
             buffer.Write(chunk, 0, read);
+            if (buffer.Length > initial && chunk.Length == initial && maximum - buffer.Length > initial)
+            {
+                chunk = new byte[Math.Min(streaming, maximum - buffer.Length + 1)];
+            }
         }
     }
 }

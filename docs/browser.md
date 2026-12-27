@@ -78,6 +78,10 @@ See [ADR 0019](adr/0019-browser-client-cryptography-and-vault.md).
 6. Use QueueAsync before attempting delivery, DispatchAsync to retry queued work,
    SynchronizeAsync for store/apply-before-ACK, and ChatHistoryPager for visible
    history. Refresh the visible page when another tab may have received messages.
+   In 0.22.0, an incomplete send ends the current pass. The next pass in the same
+   session starts after that job and wraps at the end. A new session starts with the oldest job.
+   A positive completion count may concern another job. Match the local echo by conversation and content ID
+   before showing an individual message as sent.
 7. On logout/account switch, cancel and await all host tasks, dispose the session,
    then dispose the vault and clear UI state. Do not delete identity or history.
    Stop active work in every tab according to the cabinet's session policy.

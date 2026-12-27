@@ -1,0 +1,14 @@
+<Project>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)TimelineWindow.cs" Link="TimelineWindow.cs" />
+    <Content Include="$(MSBuildThisFileDirectory)chatTimeline.js" Link="wwwroot\chatTimeline.js" />
+  </ItemGroup>
+
+  <!-- Development serves linked assets from their physical directory, not the package's wwwroot. -->
+  <Target Name="SetChatTimelineContentRoot" AfterTargets="ResolveProjectStaticWebAssets">
+    <ItemGroup>
+      <StaticWebAsset Condition="'%(StaticWebAsset.FullPath)' == '$(MSBuildThisFileDirectory)chatTimeline.js'"
+                      ContentRoot="$(MSBuildThisFileDirectory)" />
+    </ItemGroup>
+  </Target>
+</Project>

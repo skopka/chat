@@ -14,8 +14,8 @@
 - The access log is append-only by API only; it is not tamper-evident against database administrators.
 - Blazor components: no per-user signal routing (every unread badge re-queries on any activity in its process), no
   single-message read for reply previews outside the loaded window, and an uncapped timeline for long-open pages.
-  The legacy `ServerPrerendered` + `<persist-component-state />` round trip was verified manually in the sample host,
-  not by an automated browser gate.
+  The local [browser checks](development.md#browser-runtime-gate) cover the legacy sample and reloading a full page.
+  Hosts with several islands must still verify their combined startup payload.
 
 ## Opt-in backup scope (0.16.0)
 

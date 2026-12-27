@@ -100,44 +100,34 @@ public sealed class FfmpegMediaPreparationService : IMediaPreparationService
                 throw new MediaPreparationException("Media processing produced an invalid output.");
             }
 
-            progress?.Report(new MediaPreparationProgress(MediaPreparationStage.SelectingOutput));
             var useOriginal = request.SendMode == MediaSendMode.Auto && outputLength >= request.SourceLength;
-            var selectedPath = useOriginal ? inputPath : outputPath;
-            var unusedPath = useOriginal ? outputPath : inputPath;
-            File.Delete(unusedPath);
-            var stream = new CleanupFileStream(selectedPath, operationDirectory);
-            handedOff = true;
-            progress?.Report(new MediaPreparationProgress(MediaPreparationStage.Completed));
-            return useOriginal
-                ? new PreparedMedia(
-                    stream,
-                    request.SourceLength,
-                    request.FileName,
-                    request.MediaType,
-                    kind.Value,
-                    wasTransformed: false)
-                : new PreparedMedia(
-                    stream,
-                    outputLength,
-                    BuildOutputFileName(request.FileName, kind.Value),
-                    kind == PreparedMediaKind.Image ? "image/jpeg" : "video/mp4",
-                    kind.Value,
-                    wasTransformed: true);
+            return HandOff(useOriginal, useOriginal ? request.SourceLength : outputLength);
 
-            PreparedMedia HandOffOriginal()
+            PreparedMedia HandOffOriginal() => HandOff(true, request.SourceLength);
+
+            PreparedMedia HandOff(bool original, long length)
             {
                 progress?.Report(new MediaPreparationProgress(MediaPreparationStage.SelectingOutput));
-                File.Delete(outputPath);
-                var stream = new CleanupFileStream(inputPath, operationDirectory);
-                handedOff = true;
-                progress?.Report(new MediaPreparationProgress(MediaPreparationStage.Completed));
-                return new PreparedMedia(
-                    stream,
-                    request.SourceLength,
-                    request.FileName,
-                    request.MediaType,
-                    kind.Value,
-                    wasTransformed: false);
+                File.Delete(original ? outputPath : inputPath);
+                var stream = new CleanupFileStream(original ? inputPath : outputPath, operationDirectory);
+                try
+                {
+                    var prepared = new PreparedMedia(
+                        stream,
+                        length,
+                        original ? request.FileName : BuildOutputFileName(request.FileName, kind.Value),
+                        original ? request.MediaType : kind == PreparedMediaKind.Image ? "image/jpeg" : "video/mp4",
+                        kind.Value,
+                        wasTransformed: !original);
+                    progress?.Report(new MediaPreparationProgress(MediaPreparationStage.Completed));
+                    handedOff = true;
+                    return prepared;
+                }
+                catch
+                {
+                    stream.Dispose();
+                    throw;
+                }
             }
         }
         catch (OperationCanceledException)

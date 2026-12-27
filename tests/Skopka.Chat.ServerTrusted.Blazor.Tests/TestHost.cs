@@ -332,6 +332,15 @@ internal sealed class InteractiveTestRenderer : Renderer
     public Task SetParametersAsync(int componentId, Dictionary<string, object?> parameters) =>
         Dispatcher.InvokeAsync(() => RenderRootComponentAsync(componentId, ParameterView.FromDictionary(parameters)));
 
+    public Task TypeDraftAsync(int componentId, string text) => Dispatcher.InvokeAsync(() =>
+    {
+        var frames = GetCurrentRenderTreeFrames(componentId);
+        var input = frames.Array.Take(frames.Count).Single(frame =>
+            frame.FrameType == RenderTreeFrameType.Attribute && frame.AttributeName == "oninput");
+        return DispatchEventAsync(input.AttributeEventHandlerId,
+            new EventFieldInfo { ComponentId = componentId, FieldValue = text }, new ChangeEventArgs { Value = text });
+    });
+
     protected override void HandleException(Exception exception)
     {
         lock (Exceptions)
