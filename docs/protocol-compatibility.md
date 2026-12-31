@@ -1,5 +1,10 @@
 # Protocol and package compatibility
 
+## 0.22.1
+
+This documentation and packaging release retains MIT across all 27 packages.
+It is compatible with 0.22.0. No protocol, storage, security or host configuration changes are required.
+
 ## 0.22.0
 
 Lazy client snapshots with structural sharing, the active-reaction lookup and Blazor windowing are local rendering changes.

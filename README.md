@@ -1,6 +1,8 @@
 # Skopka.Chat
 
-**Skopka.Chat 0.22.0.** The default Blazor timelines render a window of long histories and preserve the reading position. Client snapshots share unchanged rows across edits and sends. Durable outbox retries can advance past an incomplete batch. The release also improves MAUI draft and attachment handling, server-side paging and FFmpeg cleanup. Protocol, encryption and storage formats are unchanged.
+**Skopka.Chat 0.22.1** continues to use the [MIT License](https://github.com/skopka/chat/blob/v0.22.1/LICENSE) across all 27 packages. Keep the copyright and permission notice when redistributing the code. No API, protocol or storage changes in this patch.
+
+**Highlights from 0.22.0.** The default Blazor timelines render a window of long histories and preserve the reading position. Client snapshots share unchanged rows across edits and sends. Durable outbox retries can advance past an incomplete batch. The release also improves MAUI draft and attachment handling, server-side paging and FFmpeg cleanup. Protocol, encryption and storage formats are unchanged.
 
 The Blazor and browser packages require the ASP.NET Core Components 10.0.16 servicing release. Use .NET SDK 10.0.116 or a compatible .NET 10 SDK and runtime 10.0.16 or later in the 10.0 line.
 
@@ -12,7 +14,7 @@ Skopka.Chat — переиспользуемый транспорт-незави
 
 ## Documentation
 
-Documentation for Skopka.Chat **0.22.0**
+Documentation for Skopka.Chat **0.22.1**
 
 - [Product overview](https://products.skopka.ru/en/chat/index.html)
 - [Guide (English)](https://products.skopka.ru/guides/en/chat.html) · [Руководство (русский)](https://products.skopka.ru/guides/ru/chat.html)
