@@ -1,5 +1,9 @@
 # Protocol and package compatibility
 
+## 0.18.1
+
+The Blazor and browser packages require the ASP.NET Core Components 10.0.16 servicing release. Protocol, encryption and storage formats are unchanged.
+
 ## Independent backup-v1 in 0.16.0
 
 Opt-in account history archives add separate canonical backup/event domains, not

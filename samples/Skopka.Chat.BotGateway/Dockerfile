@@ -1,6 +1,6 @@
 # Build from the repository root. Override tags with reviewed immutable digests for deployment.
-ARG SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:10.0.101
-ARG RUNTIME_IMAGE=mcr.microsoft.com/dotnet/aspnet:10.0
+ARG SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:10.0.405
+ARG RUNTIME_IMAGE=mcr.microsoft.com/dotnet/aspnet:10.0.16
 FROM ${SDK_IMAGE} AS build
 WORKDIR /source
 COPY Directory.Build.props Directory.Build.targets Directory.Packages.props global.json NuGet.Config README.md LICENSE ./

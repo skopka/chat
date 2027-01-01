@@ -1,0 +1,2 @@
+# Preserve the bytes checked by the browser gate on Windows.
+src/Skopka.Chat.Client.Browser/wwwroot/vendor/* text eol=lf
